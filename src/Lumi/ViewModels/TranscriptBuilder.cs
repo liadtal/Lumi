@@ -127,6 +127,7 @@ public partial class TranscriptBuilder
     /// over the whole chat, since a later run can replace a row. Any other quiet run's wake shows nothing.
     /// </summary>
     internal Func<IReadOnlyDictionary<Guid, JobRunRow>>? JobRunRows { get; set; }
+    internal Func<bool>? IsForkedChat { get; set; }
     private readonly HashSet<string> _shownSkillNames = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, SkillReference> _invokedSkills = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _shownLinkedChatKeys = new(StringComparer.Ordinal);
@@ -1481,7 +1482,8 @@ public partial class TranscriptBuilder
                     return;
 
                 subagent.Status = MapToolStatus(msgVm.ToolStatus);
-                subagent.UpdateReportedStatus(msgVm.ToolStatus);
+                subagent.UpdateRecoveryState(msgVm.ToolStatus, SubagentPayload.Parse(msgVm.Content, withDetail: false).Run,
+                    isFork: IsForkedChat?.Invoke() == true);
                 subagent.ErrorText = FailureReason(msgVm.Message);
                 if (subagent.Status is not StrataAiToolCallStatus.InProgress)
                     subagent.DurationMs = msgVm.Message.ToolDurationMs ?? 0;
@@ -1538,13 +1540,14 @@ public partial class TranscriptBuilder
 
     internal void RefreshSubagentStatus(SubagentToolCallItem run, ChatMessage message, bool includeDetail = false)
     {
-        run.UpdateReportedStatus(message.ToolStatus);
+        var payload = SubagentPayload.Parse(message.Content, withDetail: includeDetail);
+        run.UpdateRecoveryState(message.ToolStatus, payload.Run, isFork: IsForkedChat?.Invoke() == true);
         run.Status = MapToolStatus(message.ToolStatus);
         run.StartedAt = message.ToolStartedAt ?? message.Timestamp;
         run.DurationMs = message.ToolDurationMs ?? 0;
         run.ErrorText = FailureReason(message);
         if (includeDetail)
-            run.ApplyDetail(SubagentPayload.Parse(message.Content));
+            run.ApplyDetail(payload);
         UpdateSubagentState(run);
     }
 
@@ -1622,7 +1625,7 @@ public partial class TranscriptBuilder
         subagent.ModelDisplayName = ChatViewModel.FormatModelDisplay(modelId);
 
         subagent.StartedAt = message.ToolStartedAt ?? message.Timestamp;
-        subagent.UpdateReportedStatus(message.ToolStatus);
+        subagent.UpdateRecoveryState(message.ToolStatus, payload.Run, isFork: IsForkedChat?.Invoke() == true);
         subagent.DurationMs = message.ToolDurationMs ?? 0;
         subagent.ErrorText = FailureReason(message);
         if (KeepsRunDetailInStorage)

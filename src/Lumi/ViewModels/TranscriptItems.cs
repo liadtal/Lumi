@@ -1370,15 +1370,30 @@ public partial class SubagentToolCallItem : TranscriptItem
     public bool IsActive => Status == StrataAiToolCallStatus.InProgress;
     public bool HasModeLabel => !string.IsNullOrWhiteSpace(ModeLabel);
     public bool HasPrompt => !string.IsNullOrWhiteSpace(Prompt);
-    private string? _reportedStatus;
-    internal bool IsOutcomeUnsettled => _reportedStatus is "Unknown" or "Idle";
+    public bool CanResume => !_resumeDisabled && HasPrompt && !IsInProgress && !IsResumePending
+        && (_recoveryStatus is "Interrupted" or "Stopped" or "Unknown" or "Idle");
+    public bool WasResumed { get; private set; }
+    [ObservableProperty] private string? _resumeError;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanResume))]
+    private bool _isResumePending;
 
-    internal void UpdateReportedStatus(string? status)
+    private string? _recoveryStatus;
+    internal bool IsOutcomeUnsettled => _recoveryStatus is "Unknown" or "Idle";
+    private bool _resumeDisabled;
+
+    internal void UpdateRecoveryState(string? status, SubagentRunReference? run, bool isFork = false)
     {
-        if (_reportedStatus == status)
+        var resumed = run?.WasResumed == true;
+        var disabled = run?.IsHistoricalCopy ?? isFork;
+        if (_recoveryStatus == status && WasResumed == resumed && _resumeDisabled == disabled)
             return;
-        _reportedStatus = status;
+        _recoveryStatus = status;
+        WasResumed = resumed;
+        _resumeDisabled = disabled;
         OnPropertyChanged(nameof(StatusText));
+        OnPropertyChanged(nameof(CanResume));
+        OnPropertyChanged(nameof(WasResumed));
     }
 
     public bool HasProgressValue => ProgressValue >= 0;
@@ -1453,7 +1468,7 @@ public partial class SubagentToolCallItem : TranscriptItem
     private string? _promptPreview;
 
     /// <summary>Short status word shown in the card's state pill.</summary>
-    public string StatusText => _reportedStatus switch
+    public string StatusText => _recoveryStatus switch
     {
         "Interrupted" => Loc.Get("Subagent_StatusInterrupted"),
         "Unknown" => Loc.Get("Subagent_StatusUnknown"),
@@ -1563,6 +1578,7 @@ public partial class SubagentToolCallItem : TranscriptItem
     {
         _promptPreview = null;
         OnPropertyChanged(nameof(HasPrompt));
+        OnPropertyChanged(nameof(CanResume));
         OnPropertyChanged(nameof(PromptPreview));
         OnPropertyChanged(nameof(IsPromptLong));
         OnPropertyChanged(nameof(ExpandedPrompt));
@@ -1585,6 +1601,7 @@ public partial class SubagentToolCallItem : TranscriptItem
         OnPropertyChanged(nameof(IsActive));
         OnPropertyChanged(nameof(IsInProgress));
         OnPropertyChanged(nameof(IsCompleted));
+        OnPropertyChanged(nameof(CanResume));
         OnPropertyChanged(nameof(IsFailed));
         OnPropertyChanged(nameof(HasError));
         OnPropertyChanged(nameof(StatusText));

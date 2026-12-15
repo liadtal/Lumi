@@ -2090,7 +2090,8 @@ public partial class ChatViewModel : ObservableObject, IDisposable
         string? reasoning = null,
         string? prompt = null,
         string? entriesJson = null,
-        SubagentRunReference? run = null)
+        SubagentRunReference? run = null,
+        string? agentType = null)
     {
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream))
@@ -2098,6 +2099,8 @@ public partial class ChatViewModel : ObservableObject, IDisposable
             writer.WriteStartObject();
             writer.WriteString("description", description ?? string.Empty);
             writer.WriteString("agentName", agentName ?? string.Empty);
+            if (!string.IsNullOrWhiteSpace(agentType))
+                writer.WriteString("agent_type", agentType);
             writer.WriteString("agentDisplayName", agentDisplayName ?? string.Empty);
             writer.WriteString("agentDescription", agentDescription ?? string.Empty);
             writer.WriteString("mode", mode ?? string.Empty);
@@ -3698,7 +3701,7 @@ public partial class ChatViewModel : ObservableObject, IDisposable
         }
     }
 
-    internal ExternalSendReservation? TryReserveExternalSend(Guid chatId, bool isEditedResend = false)
+    internal ExternalSendReservation? TryReserveExternalSend(Guid chatId, bool isEditedResend = false, bool isSubagentResume = false)
     {
         lock (_externalSendReservationLock)
         {
@@ -3711,7 +3714,8 @@ public partial class ChatViewModel : ObservableObject, IDisposable
             _externalSendReservations[chatId] = new ExternalSendReservationState(
                 token,
                 cancellation,
-                isEditedResend);
+                isEditedResend,
+                isSubagentResume);
             return new ExternalSendReservation(this, chatId, token, cancellation);
         }
     }
@@ -3741,11 +3745,12 @@ public partial class ChatViewModel : ObservableObject, IDisposable
         }
     }
 
-    internal bool CancelExternalSendReservation(Guid chatId)
+    internal bool CancelExternalSendReservation(Guid chatId, bool onlySubagentResume = false)
     {
         lock (_externalSendReservationLock)
         {
-            if (!_externalSendReservations.TryGetValue(chatId, out var reservation) || reservation.IsEditedResend)
+            if (!_externalSendReservations.TryGetValue(chatId, out var reservation) || reservation.IsEditedResend
+                || (onlySubagentResume && !reservation.IsSubagentResume))
                 return false;
 
             reservation.Cancellation.Cancel();
@@ -3773,7 +3778,8 @@ public partial class ChatViewModel : ObservableObject, IDisposable
     private sealed record ExternalSendReservationState(
         Guid Token,
         CancellationTokenSource Cancellation,
-        bool IsEditedResend);
+        bool IsEditedResend,
+        bool IsSubagentResume);
 
     internal readonly record struct ExternalMessageStartResult(
         bool Accepted,
@@ -6657,6 +6663,7 @@ public partial class ChatViewModel : ObservableObject, IDisposable
         bool preservePause)
     {
         var chatId = chat.Id;
+        CancelExternalSendReservation(chatId, onlySubagentResume: true);
         if (await TryStopManualContextCompactionAsync(chat))
         {
             // Compaction's earlier drain may have been blocked by this stop operation.

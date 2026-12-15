@@ -238,6 +238,7 @@ public partial class ChatViewModel
     {
         if (oldValue is not null)
         {
+            oldValue.IsResumePending = false;
             oldValue.RunContentChanged -= OnSubagentRunContentChanged;
             oldValue.Activities.CollectionChanged -= OnSubagentRunActivitiesChanged;
             if (oldValue.KeepsDetailInStorage)
@@ -250,6 +251,7 @@ public partial class ChatViewModel
 
         if (newValue is not null)
         {
+            RefreshPendingSubagentResume(newValue);
             newValue.RunContentChanged += OnSubagentRunContentChanged;
             newValue.Activities.CollectionChanged += OnSubagentRunActivitiesChanged;
         }
@@ -341,7 +343,16 @@ public partial class ChatViewModel
         if (_storedRunMessages is { } stored
             && ReferenceEquals(stored.Chat, CurrentChat)
             && string.Equals(stored.ToolCallId, toolCallId, StringComparison.Ordinal))
-            return stored.Messages;
+        {
+            if (!run.WasResumed)
+                return stored.Messages;
+            var known = stored.Messages.Select(vm => vm.Message.Id).ToHashSet();
+            var calls = stored.Messages.Select(vm => vm.Message.ToolCallId).OfType<string>().ToHashSet(StringComparer.Ordinal);
+            var liveSteps = DataStore.CollectDescendants(Messages.Select(vm => vm.Message).ToList(), calls)
+                .Select(message => message.Id).ToHashSet();
+            return stored.Messages.Concat(Messages.Where(vm => liveSteps.Contains(vm.Message.Id)
+                && !known.Contains(vm.Message.Id))).ToList();
+        }
 
         _ = LoadStoredRunMessagesAsync(toolCallId);
         return null;
