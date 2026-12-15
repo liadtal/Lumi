@@ -45,6 +45,7 @@ public partial class ChatViewModel
                 CopyCompanionText))
         {
             JobRunRows = () => _jobRunRows,
+            IsForkedChat = () => CurrentChat?.ForkedFromChatId is not null,
         };
 
     /// <summary>True when <paramref name="message"/> belongs to the chat's stored history, before its live tail.</summary>
