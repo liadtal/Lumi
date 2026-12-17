@@ -1595,7 +1595,7 @@ public partial class ChatViewModel
             foreach (var item in args.NewItems)
             {
                 if (item is StrataComposerChip chip)
-                    RegisterSkillByName(chip.Name);
+                    RegisterSkillIdByName(chip.Name);
             }
         }
     }

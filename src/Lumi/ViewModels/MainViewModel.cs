@@ -320,7 +320,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
         SkillsVM.External.Update(snapshot);
         AgentsVM.External.Update(snapshot);
-        AgentsVM.UpdateExternalSkills(snapshot);
         McpServersVM.External.Update(snapshot);
         DiscoverVM.NotifyCapabilitiesChanged();
     }
@@ -811,14 +810,17 @@ public partial class MainViewModel : ObservableObject, IDisposable
         McpServersVM.ImportRequested += ImportVM.Open;
         ImportVM.Imported += OnCapabilitiesImported;
         ImportVM.OpenItemRequested += OpenImportedCapability;
-        ImportVM.OpenSkillRequested += OpenSkillByName;
         ImportVM.ChatWithLumiRequested += StartChatWithImportedLumi;
         ImportVM.PromptUseRequested += StartChatWithSharedPrompt;
         AgentsVM.ChatRequested += agent => StartChatWithImportedLumi(agent.Id);
         ProjectsVM.NewChatRequested += StartChatInProject;
         SkillsVM.OpenAgentRequested += OpenLumiPage;
         McpServersVM.OpenAgentRequested += OpenLumiPage;
-        AgentsVM.OpenSkillRequested += OpenSkillByName;
+        AgentsVM.OpenSkillRequested += id =>
+        {
+            SelectedNavIndex = 3;
+            SkillsVM.OpenById(id);
+        };
         AgentsVM.OpenMcpServerRequested += id =>
         {
             SelectedNavIndex = 6;
@@ -1641,9 +1643,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     private void OpenImportedCapability(SharedCapabilityKind kind, Guid id)
     {
-        // Skills have no id: the import sheet opens an imported skill through OpenSkillByName (OpenSkillRequested).
         switch (kind)
         {
+            case SharedCapabilityKind.Skill when _dataStore.SkillLibrary.FindById(id) is not null:
+                SelectedNavIndex = 3;
+                SkillsVM.OpenById(id);
+                break;
+
             case SharedCapabilityKind.McpServer when _dataStore.Data.McpServers.FirstOrDefault(server => server.Id == id) is { } server:
                 SelectedNavIndex = 6;
                 if (!McpServersVM.Servers.Contains(server))
@@ -1651,13 +1657,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 McpServersVM.SelectedServer = server;
                 break;
         }
-    }
-
-    /// <summary>Switches to the Skills page and opens a library skill by its name.</summary>
-    public void OpenSkillByName(string name)
-    {
-        SelectedNavIndex = 3;
-        SkillsVM.OpenByName(name);
     }
 
     private async Task CopyForChatAsync(Task<CapabilityPack?> copy)

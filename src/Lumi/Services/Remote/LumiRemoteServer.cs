@@ -1281,19 +1281,15 @@ public sealed class LumiRemoteServer : IAsyncDisposable
     private async Task HandleLibraryItemAsync(RemoteHttpContext context, CancellationToken cancellationToken)
     {
         var resource = (context.Request.QueryValue("resource") ?? "").Trim().ToLowerInvariant();
-        var identifier = context.Request.QueryValue("identifier")?.Trim();
-        // Skills are identified by name; everything else by id.
-        var id = Guid.Empty;
-        if (resource == RemoteProtocol.Resources.Skills
-                ? string.IsNullOrEmpty(identifier)
-                : !Guid.TryParse(identifier, out id))
+        var identifier = context.Request.QueryValue("identifier");
+        if (!Guid.TryParse(identifier, out var id))
         {
             await WriteErrorAsync(context, 400, Loc.Get("Remote_ArgumentRequired", "identifier"), cancellationToken).ConfigureAwait(false);
             return;
         }
 
         var item = resource == RemoteProtocol.Resources.Skills
-            ? BuildSkillItem(identifier!)
+            ? BuildSkillItem(id)
             : await Dispatcher.UIThread.InvokeAsync(() => BuildLibraryItem(resource, id));
         if (item is null)
         {
@@ -1313,12 +1309,12 @@ public sealed class LumiRemoteServer : IAsyncDisposable
     }
 
     /// <summary>A library skill, read from its folder. Safe off the UI thread.</summary>
-    private RemoteLibraryItem? BuildSkillItem(string name)
-        => _dataStore.SkillLibrary.Find(name) is { } skill
+    private RemoteLibraryItem? BuildSkillItem(Guid id)
+        => _dataStore.SkillLibrary.FindById(id) is { } skill
             ? new RemoteLibraryItem
             {
                 Resource = RemoteProtocol.Resources.Skills,
-                Identifier = skill.Name,
+                Identifier = skill.Id.ToString(),
                 Name = skill.DisplayName,
                 Description = skill.Description,
                 Body = SkillLibrary.ReadInstructions(skill),
@@ -1339,7 +1335,6 @@ public sealed class LumiRemoteServer : IAsyncDisposable
                 WorkingDirectory = item.WorkingDirectory
             })
             .FirstOrDefault(),
-
         RemoteProtocol.Resources.Lumis => _dataStore.Data.Agents
             .Where(item => item.Id == id)
             .Select(item => new RemoteLibraryItem

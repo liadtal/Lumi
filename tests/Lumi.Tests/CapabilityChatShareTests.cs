@@ -80,7 +80,7 @@ public sealed class CapabilityChatShareTests
             Description = "Digs deep and cites everything.",
             SystemPrompt = "Research carefully.",
             IconGlyph = "🔎",
-            SkillNames = [skill.Name],
+            SkillIds = [skill.Id],
             McpServerIds = [server.Id]
         };
         store.Data.McpServers.Add(server);

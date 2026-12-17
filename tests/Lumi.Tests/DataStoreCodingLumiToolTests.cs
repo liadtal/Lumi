@@ -44,7 +44,7 @@ public sealed class DataStoreCodingLumiToolTests
             var codeReviewer = store.SkillLibrary.Find("code-reviewer-pro");
             Assert.NotNull(codeReviewer);
             Assert.True(codeReviewer.IsBuiltIn);
-            Assert.Contains("code-reviewer-pro", codingLumi.SkillNames);
+            Assert.Contains(codeReviewer.Id, codingLumi.SkillIds);
             var codeReviewerBody = store.Instructions(codeReviewer);
             Assert.Contains("## Review Independence", codeReviewerBody, StringComparison.Ordinal);
             Assert.Contains("agent_type: \"code-review\"", codeReviewerBody, StringComparison.Ordinal);
@@ -180,7 +180,7 @@ public sealed class DataStoreCodingLumiToolTests
             Name = "My agent",
             SystemPrompt = "My custom code_review instructions stay mine.",
             ToolNames = [.. RetiredTools, "lumi_fetch", "custom_tool"],
-            LegacySkillIds = [skill.Id]
+            SkillIds = [skill.Id]
         };
         var unrestricted = new LumiAgent { Name = "Unrestricted" };
         var data = new AppData
@@ -198,7 +198,7 @@ public sealed class DataStoreCodingLumiToolTests
 
         Assert.Equal(["lumi_fetch", "custom_tool"], agent.ToolNames);
         Assert.Equal("My custom code_review instructions stay mine.", agent.SystemPrompt);
-        Assert.Equal([skill.Id], agent.LegacySkillIds);
+        Assert.Equal([skill.Id], agent.SkillIds);
         Assert.False(agent.HasExplicitToolSelection);
         Assert.True(agent.HasToolRestrictions);
         Assert.False(unrestricted.HasToolRestrictions);

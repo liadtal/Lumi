@@ -616,21 +616,17 @@ public static class SystemPromptBuilder
                 .Append(settings.GlobalCustomInstructions.Trim());
         }
 
-        var loadedSkillNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var loadedSkillIds = new HashSet<Guid>();
         if (agent is not null)
         {
             // The selected CustomAgentConfig supplies the persona's authored prompt through the SDK.
             promptBuilder.Append("\n\n--- Active Agent: ").Append(agent.Name).Append(" ---\n");
 
-            // Include the agent's linked library skills. Names that are not library skills are
-            // external skills the runtime preloads through the agent's CustomAgentConfig.Skills.
-            if (agent.SkillNames.Count > 0)
+            // Include agent's linked skills
+            if (agent.SkillIds.Count > 0)
             {
-                var agentSkills = agent.SkillNames
-                    .Select(name => allSkills.FirstOrDefault(s =>
-                        s.State == SkillState.Ok && string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase)))
-                    .OfType<Skill>()
-                    .Where(s => loadedSkillNames.Add(s.Name))
+                var agentSkills = allSkills
+                    .Where(s => s.State == SkillState.Ok && agent.SkillIds.Contains(s.Id) && loadedSkillIds.Add(s.Id))
                     .ToList();
                 if (agentSkills.Count > 0)
                 {
@@ -663,7 +659,7 @@ public static class SystemPromptBuilder
         // File-based Copilot skills are deliberately NOT included: they are activated per-turn
         // through the SDK slash command, which is what makes them one-shot.
         var selectedSkills = activeSkills
-            .Where(skill => skill.State == SkillState.Ok && loadedSkillNames.Add(skill.Name))
+            .Where(skill => skill.State == SkillState.Ok && loadedSkillIds.Add(skill.Id))
             .ToList();
         if (selectedSkills.Count > 0)
         {

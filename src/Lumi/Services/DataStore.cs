@@ -120,12 +120,10 @@ public partial class DataStore : IChatContentSearch
         Directory.CreateDirectory(SkillsDir);
         Directory.CreateDirectory(CopilotConfigDir);
         _data = Load();
-        // Skills move to folders before anything saves or reads the new name lists: an unmigrated
-        // Lumi's SkillNames would otherwise read as an empty list. The older built-in text
-        // migrations run first, on the data.json copy, so the folders get the text they produced.
-        // A failure must not stop Lumi from starting: the legacy fields stay in place, unmigrated
-        // Lumis and chats keep their old links, and the next start tries again.
-        var skillFoldersReady = TryMigrateSkillsToFolders(runTextMigrations: true, out var skillsMigrated);
+        // Skills move to folders, keeping their ids, so chats and Lumis stay linked to them. The older
+        // built-in text migrations run first, on the data.json copy, so the folders get the text they
+        // produced. A failure must not stop Lumi from starting: the next start tries again.
+        var skillsMigrated = TryMigrateSkillsToFolders(runTextMigrations: true);
         // Chats live in the chat database. Chats the index still lists in the legacy layout are
         // imported first (metadata now, transcripts in the background), then the index drops them.
         var legacyIndexChats = _data.Chats;
@@ -135,8 +133,6 @@ public partial class DataStore : IChatContentSearch
         _data.Chats = storedChats;
         if (legacyIndexChats.Count > 0 || skillsMigrated)
             Save();
-        if (skillFoldersReady)
-            TryMigrateChatSkillLinks();
         // One-time migration: previous Lumi versions auto-injected an "api-key" header for Azure
         // AI Foundry URLs (services.ai.azure.com / *.openai.azure.com). Lumi no longer treats
         // those URLs specially — every BYOK endpoint is now a plain OpenAI-compatible target.
@@ -177,46 +173,31 @@ public partial class DataStore : IChatContentSearch
                 Guid.NewGuid().ToString("N"))
             : skillsDirectoryOverride;
         SkillLibrary = new SkillLibrary(SkillsDirectory);
-        // Tests describe old data through LegacySkills and the legacy link fields; only a test that
-        // owns its skills folder has them migrated, so no test writes into the real library.
-        if (!string.IsNullOrWhiteSpace(skillsDirectoryOverride)
-            && TryMigrateSkillsToFolders(runTextMigrations: false, out _))
-        {
-            TryMigrateChatSkillLinks();
-        }
+        // Tests describe old data through LegacySkills; only a test that owns its skills folder has
+        // them migrated, so no test writes into the real library.
+        if (!string.IsNullOrWhiteSpace(skillsDirectoryOverride))
+            TryMigrateSkillsToFolders(runTextMigrations: false);
     }
 
     /// <summary>
-    /// Moves skills to folders and links Lumis by name. Returns false, after logging, if that failed;
-    /// the next start retries, and until then the old links stay untouched.
+    /// Moves skills to folders. A failure is logged and the next start retries. Returns true when
+    /// <c>data.json</c> needs saving.
     /// </summary>
-    private bool TryMigrateSkillsToFolders(bool runTextMigrations, out bool changed)
+    private bool TryMigrateSkillsToFolders(bool runTextMigrations)
     {
-        changed = false;
+        var changed = false;
         try
         {
             if (runTextMigrations)
                 changed = MigrateLegacySkillText(_data, OperatingSystem.IsWindows());
-            changed |= MigrateSkillsToFolders();
-            return true;
+            MigrateSkillsToFolders();
         }
         catch (Exception ex)
         {
             Trace.TraceError("[Skills] Moving skills to folders failed; will retry on next start: {0}", ex);
-            return false;
         }
-    }
 
-    private void TryMigrateChatSkillLinks()
-    {
-        try
-        {
-            MigrateChatSkillLinks();
-        }
-        catch (Exception ex)
-        {
-            Trace.TraceError("[Skills] Moving chat skill links to names failed; will retry on next start: {0}", ex);
-        }
+        return changed;
     }
 
     public AppData Data => _data;
@@ -834,13 +815,12 @@ public partial class DataStore : IChatContentSearch
     }
 
     /// <summary>
-    /// Moves skills from <c>data.json</c> into library folders (design §5.9). Driven by
-    /// <c>skills\.migration.json</c>, which maps each old id to its folder name: a skill already in the
-    /// map is skipped, so the step is safe to repeat and a skill deleted later never comes back.
-    /// Also fills in the skill names of Lumis saved by an older version. Returns true when
-    /// <c>data.json</c> needs saving.
+    /// Moves skills from <c>data.json</c> into library folders (design §5.9), each keeping its id as
+    /// <c>metadata.lumi-id</c>, so chats and Lumis need no change. Driven by <c>skills\.migration.json</c>,
+    /// which maps each old id to its folder name: a skill already in the map is skipped, so the step is
+    /// safe to repeat and a skill deleted later never comes back. <c>data.json</c> is left as it was.
     /// </summary>
-    internal bool MigrateSkillsToFolders()
+    internal void MigrateSkillsToFolders()
     {
         var map = ReadSkillMigrationMap();
         var pending = _data.LegacySkills.Where(skill => !map.ContainsKey(skill.Id)).ToList();
@@ -873,23 +853,11 @@ public partial class DataStore : IChatContentSearch
                 }
             }
 
-            // Lumis and chats are linked only once every skill has a folder, so no link is dropped
-            // for a skill that is still waiting.
             if (firstFailure is not null)
                 throw new IOException($"{failures} skill(s) could not be moved to folders.", firstFailure);
         }
 
         MoveLegacySkillMirrors();
-
-        // data.json keeps its skills list as it was (for a downgrade); only Lumis change here.
-        var changed = false;
-        foreach (var agent in _data.Agents.Where(static agent => agent.NeedsSkillNameMigration))
-        {
-            agent.SkillNames = MapLegacySkillIds(agent.LegacySkillIds, map).ToList();
-            changed = true;
-        }
-
-        return changed;
     }
 
     private string MigrateSkillToFolder(LegacySkill legacy, IReadOnlyDictionary<string, Guid> mirrorOwners)
@@ -917,45 +885,12 @@ public partial class DataStore : IChatContentSearch
             body,
             legacy.IconGlyph,
             legacy.IsBuiltIn,
-            LegacyId: legacy.Id,
+            Id: legacy.Id,
             CreatedAt: legacy.CreatedAt));
         if (mirrorWon)
             SkillLibrary.BackupSkillFile(created.Name, legacy.Content);
         return created.Name;
     }
-
-    /// <summary>
-    /// Moves the skill selections an older version left on chats into <see cref="Chat.ActiveSkillNames"/>.
-    /// The legacy fields are then cleared: the chat database omits empty lists, so they are the only
-    /// way to tell a chat still needs this step.
-    /// </summary>
-    internal void MigrateChatSkillLinks()
-    {
-        Dictionary<Guid, string>? map = null;
-        foreach (var chat in _data.Chats.Where(static chat => chat.NeedsSkillNameMigration))
-        {
-            map ??= ReadSkillMigrationMap();
-            chat.ActiveSkillNames = chat.ActiveSkillNames
-                .Concat(MapLegacySkillIds(chat.LegacyActiveSkillIds, map))
-                .Concat(chat.LegacyActiveExternalSkillNames)
-                .Where(static name => !string.IsNullOrWhiteSpace(name))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
-            chat.LegacyActiveSkillIds = [];
-            chat.LegacyActiveExternalSkillNames = [];
-            // UpdatedAt is left alone so the chat list keeps its order.
-            if (_usesPersistentStorage)
-                MarkChatChanged(chat);
-        }
-
-        if (map is not null && _usesPersistentStorage)
-            Save();
-    }
-
-    // Ids missing from the map belong to skills deleted before the migration; they are dropped, as
-    // older versions already ignored them.
-    private static IEnumerable<string> MapLegacySkillIds(IEnumerable<Guid> ids, IReadOnlyDictionary<Guid, string> map)
-        => ids.Select(id => map.GetValueOrDefault(id)).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase);
 
     private Dictionary<Guid, string> ReadSkillMigrationMap()
     {
@@ -1121,11 +1056,11 @@ public partial class DataStore : IChatContentSearch
 
     /// <summary>
     /// Writes built-in skills into the library. The seed text is kept in the old record shape so it
-    /// reads the same as before; nothing goes to <c>data.json</c>. Returns the names given, in order.
+    /// reads the same as before; nothing goes to <c>data.json</c>. Returns their ids, in order.
     /// </summary>
-    private List<string> SeedBuiltInSkills(IEnumerable<LegacySkill> skills)
+    private List<Guid> SeedBuiltInSkills(IEnumerable<LegacySkill> skills)
     {
-        var names = new List<string>();
+        var ids = new List<Guid>();
         foreach (var skill in skills)
         {
             var created = SkillLibrary.Create(new SkillDraft(
@@ -1134,11 +1069,12 @@ public partial class DataStore : IChatContentSearch
                 skill.Content,
                 skill.IconGlyph,
                 IsBuiltIn: true,
+                Id: skill.Id,
                 CreatedAt: skill.CreatedAt));
-            names.Add(created.Name);
+            ids.Add(created.Id);
         }
 
-        return names;
+        return ids;
     }
 
     // The library form of MigratePlatformSpecificBuiltInSkills: a data folder moved between Windows
@@ -1617,7 +1553,7 @@ public partial class DataStore : IChatContentSearch
                 """
         };
 
-        var codingSkillNames = SeedBuiltInSkills([architectureSkill, debugSkill, codeReviewSkill]);
+        var codingSkillIds = SeedBuiltInSkills([architectureSkill, debugSkill, codeReviewSkill]);
 
         // ── Coding Lumi Agent ──
         _data.Agents.Add(new LumiAgent
@@ -1626,7 +1562,7 @@ public partial class DataStore : IChatContentSearch
             Description = Loc.GetEnglish(nameof(Loc.BuiltIn_CodingLumi_Description)),
             IconGlyph = "⚡",
             IsBuiltIn = true,
-            SkillNames = codingSkillNames,
+            SkillIds = codingSkillIds,
             HasExplicitToolSelection = true,
             ToolNames = [
                 "lumi_fetch",

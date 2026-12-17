@@ -81,8 +81,7 @@ public sealed class NextStepViewModel(
     string detail,
     string actionLabel,
     SharedCapabilityKind itemKind,
-    Guid itemId,
-    string? itemName = null)
+    Guid itemId)
 {
     public NextStepAction Action { get; } = action;
     public string Glyph { get; } = glyph;
@@ -91,9 +90,6 @@ public sealed class NextStepViewModel(
     public string ActionLabel { get; } = actionLabel;
     public SharedCapabilityKind ItemKind { get; } = itemKind;
     public Guid ItemId { get; } = itemId;
-
-    /// <summary>The library name of a skill to open; skills have no id.</summary>
-    public string? ItemName { get; } = itemName;
 }
 
 /// <summary>
@@ -164,11 +160,8 @@ public partial class ImportSheetViewModel : ObservableObject
     /// <summary>Raised after items were added and saved, so every chat surface can pick them up.</summary>
     public event Action<ImportOutcome>? Imported;
 
-    /// <summary>Raised when the user wants to see an imported Lumi or MCP server in its page.</summary>
+    /// <summary>Raised when the user wants to see an imported skill, Lumi or MCP server in its page.</summary>
     public event Action<SharedCapabilityKind, Guid>? OpenItemRequested;
-
-    /// <summary>Raised with a skill's library name when the user wants to see an imported skill.</summary>
-    public event Action<string>? OpenSkillRequested;
 
     /// <summary>Raised when the user wants to start chatting with an imported Lumi.</summary>
     public event Action<Guid>? ChatWithLumiRequested;
@@ -728,7 +721,7 @@ public partial class ImportSheetViewModel : ObservableObject
                 SharedCapabilityKind.Lumi,
                 agent.Id));
         }
-        else if (outcome.PrimarySkillName is { } skillName && outcome.PrimaryKind == SharedCapabilityKind.Skill)
+        else if (outcome.PrimaryId is { } primaryId && outcome.PrimaryKind == SharedCapabilityKind.Skill)
         {
             NextSteps.Add(new NextStepViewModel(
                 NextStepAction.OpenItem,
@@ -737,8 +730,7 @@ public partial class ImportSheetViewModel : ObservableObject
                 Loc.Import_StepOpenDetail,
                 Loc.Import_Open,
                 SharedCapabilityKind.Skill,
-                Guid.Empty,
-                skillName));
+                primaryId));
         }
 
         var added = outcome.AddedSkills.Count + outcome.AddedMcpServers.Count + (outcome.AddedLumi is null ? 0 : 1);
@@ -760,8 +752,6 @@ public partial class ImportSheetViewModel : ObservableObject
         IsOpen = false;
         if (step.Action == NextStepAction.ChatWithLumi)
             ChatWithLumiRequested?.Invoke(step.ItemId);
-        else if (step.ItemKind == SharedCapabilityKind.Skill && step.ItemName is { } skillName)
-            OpenSkillRequested?.Invoke(skillName);
         else
             OpenItemRequested?.Invoke(step.ItemKind, step.ItemId);
     }

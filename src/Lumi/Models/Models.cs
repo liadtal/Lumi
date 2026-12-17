@@ -1158,8 +1158,7 @@ public class Chat : INotifyPropertyChanged
     private bool _isSubChatsFolded;
     private bool _holdsActiveSubChat;
     private ChatListState _collapsedSubChatState;
-    private List<string> _legacyActiveExternalSkillNames = [];
-    private List<string> _activeSkillNames = [];
+    private List<string> _activeExternalSkillNames = [];
     private List<string> _followUpSuggestions = [];
     private List<ApprovalRule> _approvalRules = [];
     private List<SandboxFolder> _sandboxFolders = [];
@@ -1284,30 +1283,11 @@ public class Chat : INotifyPropertyChanged
     /// <summary>Unsent follow-ups, oldest first, kept outside the transcript until dispatch.</summary>
     public List<ChatMessage> WaitingSends { get; set; } = [];
 
-    /// <summary>Names of the skills selected for this chat: library or external skills.</summary>
-    public List<string> ActiveSkillNames
+    public List<Guid> ActiveSkillIds { get; set; } = [];
+    public List<string> ActiveExternalSkillNames
     {
-        get => _activeSkillNames;
-        set => _activeSkillNames = value ?? [];
-    }
-
-    /// <summary>
-    /// True when an older version left skill selections in the legacy fields. The chat database omits
-    /// empty lists, so the migration moves them into <see cref="ActiveSkillNames"/> and clears them.
-    /// </summary>
-    [JsonIgnore]
-    internal bool NeedsSkillNameMigration => LegacyActiveSkillIds.Count > 0 || LegacyActiveExternalSkillNames.Count > 0;
-
-    /// <summary>Library skill ids written by older versions. Read and cleared by the folder migration.</summary>
-    [JsonPropertyName("activeSkillIds")]
-    public List<Guid> LegacyActiveSkillIds { get; set; } = [];
-
-    /// <summary>External skill names written by older versions. Read and cleared by the folder migration.</summary>
-    [JsonPropertyName("activeExternalSkillNames")]
-    public List<string> LegacyActiveExternalSkillNames
-    {
-        get => _legacyActiveExternalSkillNames;
-        set => _legacyActiveExternalSkillNames = value ?? [];
+        get => _activeExternalSkillNames;
+        set => _activeExternalSkillNames = value ?? [];
     }
     public List<string> ActiveMcpServerNames { get; set; } = [];
     public bool HasExplicitMcpServerSelection { get; set; }
@@ -1819,7 +1799,16 @@ public enum SkillState
 /// </summary>
 public sealed class Skill
 {
-    /// <summary>The identity: the front matter <c>name</c>, which the runtime and every link use.</summary>
+    /// <summary>
+    /// The identity chats and Lumis link to: <c>metadata.lumi-id</c>, else derived from <see cref="Name"/>
+    /// (<see cref="Services.SkillLibrary.DeriveId"/>). Stays the same when the skill is renamed.
+    /// </summary>
+    public Guid Id { get; init; }
+    /// <summary>True when <see cref="Id"/> is written in <c>SKILL.md</c>, not derived from the name.</summary>
+    public bool HasStoredId { get; init; }
+    /// <summary>True when another folder already uses this folder's <c>lumi-id</c>; this one then uses its derived id.</summary>
+    public bool HasDuplicateId { get; init; }
+    /// <summary>The folder name and front matter <c>name</c>, which the runtime knows the skill by.</summary>
     public string Name { get; init; } = "";
     /// <summary>What Lumi shows (<c>metadata.lumi-name</c>), defaulting to <see cref="Name"/>.</summary>
     public string DisplayName { get; init; } = "";
@@ -1836,10 +1825,8 @@ public sealed class Skill
     public string DisplayDescription => IsBuiltIn ? Loc.GetBuiltInDescription(DisplayName, Description) : Description;
 }
 
-public class LumiAgent : IJsonOnDeserializing
+public class LumiAgent
 {
-    private List<string>? _skillNames = [];
-
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Name { get; set; } = "";
     public string Description { get; set; } = "";
@@ -1850,36 +1837,8 @@ public class LumiAgent : IJsonOnDeserializing
     public string DisplayDescription => IsBuiltIn ? Loc.GetBuiltInDescription(Name, Description) : Description;
     public bool IsLearningAgent { get; set; }
 
-    /// <summary>Names of the skills this Lumi preloads: library or external skills.</summary>
-    /// <remarks>
-    /// Reading this doesn't mark the Lumi as migrated: until the folder migration fills it in, the
-    /// Lumi saves without <c>skillNames</c>, so a migration that fails is retried on the next start.
-    /// </remarks>
-    [JsonIgnore]
-    public List<string> SkillNames
-    {
-        get => _skillNames ?? [];
-        set => _skillNames = value ?? [];
-    }
-
-    [JsonInclude]
-    [JsonPropertyName("skillNames")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    internal List<string>? SerializedSkillNames
-    {
-        get => _skillNames;
-        set => _skillNames = value;
-    }
-
-    /// <summary>True when this Lumi was saved by a version that stored skill ids, not names.</summary>
-    [JsonIgnore]
-    internal bool NeedsSkillNameMigration => _skillNames is null;
-
-    void IJsonOnDeserializing.OnDeserializing() => _skillNames = null;
-
-    /// <summary>Skill ids written by older versions. Read only by the folder migration; kept for downgrade.</summary>
-    [JsonPropertyName("skillIds")]
-    public List<Guid> LegacySkillIds { get; set; } = [];
+    /// <summary>Skills this Lumi preloads: library skills by their id, external skills by the id derived from their name.</summary>
+    public List<Guid> SkillIds { get; set; } = [];
     public List<string> ToolNames { get; set; } = [];
     public bool HasExplicitToolSelection { get; set; }
     [JsonIgnore]

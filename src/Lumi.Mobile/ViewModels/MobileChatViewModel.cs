@@ -3373,10 +3373,10 @@ public sealed partial class MobileChatViewModel : ObservableObject
             AvailableSkills,
             library.Skills.Select(item => new RemoteChip
             {
-                Name = string.IsNullOrWhiteSpace(item.DisplayName) ? item.Name : item.DisplayName,
+                Name = item.Name,
                 Glyph = item.IconGlyph,
                 Description = item.Description,
-                Value = item.Name
+                Value = item.Id.ToString()
             }).ToList(),
             "✦");
         SyncCatalog(

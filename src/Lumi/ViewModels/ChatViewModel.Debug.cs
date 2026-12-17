@@ -165,6 +165,7 @@ public partial class ChatViewModel
         ClearSuggestions();
 
         _pendingSkillInjections.Clear();
+        _activeExternalSkillNames.Clear();
 
         IsBusy = false;
         IsStreaming = false;
@@ -185,7 +186,7 @@ public partial class ChatViewModel
         SelectedAgentName = null;
         SelectedAgentGlyph = "D";
 
-        ActiveSkillNames.Clear();
+        ActiveSkillIds.Clear();
         ActiveSkillChips.Clear();
         ActiveMcpServerNames.Clear();
         ActiveMcpChips.Clear();
@@ -554,7 +555,8 @@ public partial class ChatViewModel
         ClearSuggestions();
 
         _pendingSkillInjections.Clear();
-        ActiveSkillNames.Clear();
+        _activeExternalSkillNames.Clear();
+        ActiveSkillIds.Clear();
         ActiveSkillChips.Clear();
         ActiveMcpServerNames.Clear();
         ActiveMcpChips.Clear();

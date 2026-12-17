@@ -35,9 +35,9 @@ public sealed class ManagementPagesUiTests
             {
                 Loc.Load("en");
                 var project = new Project { Name = "Lumi", Instructions = "Keep it simple." };
-                new SkillLibrary(skillsDirectory).Create(new SkillDraft("Tone", "Friendly", "# Tone\nBe kind."));
+                var tone = new SkillLibrary(skillsDirectory).Create(new SkillDraft("Tone", "Friendly", "# Tone\nBe kind."));
                 var server = new McpServer { Name = "Files", Command = "npx", Args = ["-y", "@modelcontextprotocol/server-filesystem"] };
-                var agent = new LumiAgent { Name = "Helper", SkillNames = ["tone"], McpServerIds = [server.Id] };
+                var agent = new LumiAgent { Name = "Helper", SkillIds = [tone.Id], McpServerIds = [server.Id] };
                 var memory = new Memory { Key = "Name", Content = "Adir", Category = "Personal" };
                 var data = new AppData
                 {

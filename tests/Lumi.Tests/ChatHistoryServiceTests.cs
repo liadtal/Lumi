@@ -364,14 +364,17 @@ public sealed class ChatHistoryServiceTests
         var chat = Chat("Tooled chat", Now.AddHours(-1), Msg("user", "hi"));
         var store = skills.CreateStore(new AppData { Chats = [chat] });
         var skill = store.AddSkill("Web Researcher");
-        // A library skill shows its display name; a runtime skill shows the name it was picked by.
-        chat.ActiveSkillNames = [skill.Name, "azure-image-generator"];
+        chat.ActiveSkillIds = [skill.Id];
+        // Legacy file-skill selections should no longer be surfaced as active skills.
+        chat.ActiveExternalSkillNames = ["Azure Image Generator"];
         chat.ActiveMcpServerNames = ["github", "playwright"];
         var service = CreateService(store, withSearch: false);
 
         var result = await service.ReadChatAsync(chat.Id.ToString());
 
-        Assert.Contains("skills: Web Researcher, azure-image-generator", result);
+        Assert.Contains("skills: ", result);
+        Assert.Contains("Web Researcher", result);
+        Assert.DoesNotContain("Azure Image Generator", result);
         Assert.Contains("mcp servers: github, playwright", result);
     }
 

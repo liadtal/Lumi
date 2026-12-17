@@ -208,7 +208,7 @@ public partial class SkillsViewModel : ObservableObject, IDisposable
     public bool ShowEmptyState => !HasAnySkills && !External.HasAnyItems;
     public string NoResultsText => string.Format(CultureInfo.CurrentCulture, Loc.Mg_NoResults, SearchQuery.Trim());
     public int TotalCount => _library.Count;
-    public int InUseCount => _library.Count(skill => _dataStore.Data.Agents.Any(agent => Includes(agent.SkillNames, skill)));
+    public int InUseCount => _library.Count(skill => _dataStore.Data.Agents.Any(agent => agent.SkillIds.Contains(skill.Id)));
     public string TotalCountText => TotalCount.ToString(CultureInfo.CurrentCulture);
     public string InUseCountText => InUseCount.ToString(CultureInfo.CurrentCulture);
     public string ContentSizeLabel => ManagementText.Size(EditContent);
@@ -242,7 +242,7 @@ public partial class SkillsViewModel : ObservableObject, IDisposable
         ? ManagementText.Count(UsedByAgents.Count, Loc.Skills_UsedByOne, Loc.Skills_UsedByMany)
         : Loc.Skills_NotUsed;
     public int ActiveChatCount => SelectedSkill is { } skill
-        ? _dataStore.Data.Chats.Count(chat => Includes(chat.ActiveSkillNames, skill))
+        ? _dataStore.Data.Chats.Count(chat => chat.ActiveSkillIds.Contains(skill.Id))
         : 0;
     public bool HasActiveChats => ActiveChatCount > 0;
     public string ActiveChatsLabel => ManagementText.Count(ActiveChatCount, Loc.Skills_ActiveInChatsOne, Loc.Skills_ActiveInChatsMany);
@@ -258,15 +258,14 @@ public partial class SkillsViewModel : ObservableObject, IDisposable
     /// <summary>Why the open skill can't be used, when its SKILL.md can't be parsed.</summary>
     public string InvalidError => SelectedSkill is { State: SkillState.Invalid } skill ? skill.Error ?? "" : "";
     public bool IsInvalidSkill => SelectedSkill?.State == SkillState.Invalid;
+    /// <summary>The open skill's folder had another folder's id, so Lumi gave it one of its own.</summary>
+    public bool IsDuplicateIdSkill => SelectedSkill?.HasDuplicateId == true;
     public bool HasFiles => SkillFiles.Count > 0;
     public string FilesCountText => ManagementText.Count(SkillFiles.Count, Loc.Skills_FilesCountOne, Loc.Skills_FilesCountMany);
 
     /// <summary>Files can be added to a skill once it exists and is valid.</summary>
     public bool CanAddFiles => SelectedSkill is { State: SkillState.Ok };
     public bool HasError => !string.IsNullOrEmpty(ErrorText);
-
-    /// <summary>True when a library skill (of any state) has this name.</summary>
-    public bool ContainsSkill(string? name) => FindListed(name) is not null;
 
     public void RefreshFromStore()
     {
@@ -327,22 +326,6 @@ public partial class SkillsViewModel : ObservableObject, IDisposable
     private Skill? Listed(Skill skill)
         => _library.FirstOrDefault(listed => string.Equals(listed.FolderPath, skill.FolderPath, StringComparison.OrdinalIgnoreCase));
 
-    private Skill? FindListed(string? name)
-    {
-        if (string.IsNullOrWhiteSpace(name))
-            return null;
-
-        var trimmed = name.Trim();
-        return _library
-                   .Where(skill => string.Equals(skill.Name, trimmed, StringComparison.OrdinalIgnoreCase))
-                   .OrderBy(static skill => skill.State == SkillState.Ok ? 0 : 1)
-                   .FirstOrDefault()
-               ?? _library.FirstOrDefault(skill => string.Equals(skill.DisplayName, trimmed, StringComparison.OrdinalIgnoreCase));
-    }
-
-    private static bool Includes(IEnumerable<string> names, Skill skill)
-        => names.Contains(skill.Name, StringComparer.OrdinalIgnoreCase);
-
     private static bool IsSameSkill(Skill? left, Skill? right)
         => left is not null && right is not null
            && string.Equals(left.FolderPath, right.FolderPath, StringComparison.OrdinalIgnoreCase);
@@ -386,7 +369,7 @@ public partial class SkillsViewModel : ObservableObject, IDisposable
         SkillCards.Clear();
         foreach (var skill in Skills)
         {
-            var usedBy = _dataStore.Data.Agents.Count(agent => Includes(agent.SkillNames, skill));
+            var usedBy = _dataStore.Data.Agents.Count(agent => agent.SkillIds.Contains(skill.Id));
             SkillCards.Add(new SkillCard(skill, InstructionsOf(skill), usedBy, EditSkill));
         }
 
@@ -454,11 +437,11 @@ public partial class SkillsViewModel : ObservableObject, IDisposable
         SelectedSkill = Listed(skill) ?? skill;
     }
 
-    /// <summary>Opens a skill by name (or display name), clearing a search that would hide it from the list.</summary>
-    public void OpenByName(string name)
+    /// <summary>Opens a skill by id, clearing a search that would hide it from the list.</summary>
+    public void OpenById(Guid id)
     {
         ReloadLibrary();
-        if (FindListed(name) is not { } skill)
+        if (_library.FirstOrDefault(skill => skill.Id == id) is not { } skill)
         {
             RefreshList();
             return;
@@ -514,6 +497,7 @@ public partial class SkillsViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(SkillFolderPath));
         OnPropertyChanged(nameof(InvalidError));
         OnPropertyChanged(nameof(IsInvalidSkill));
+        OnPropertyChanged(nameof(IsDuplicateIdSkill));
         OnPropertyChanged(nameof(CanAddFiles));
     }
 
@@ -545,7 +529,7 @@ public partial class SkillsViewModel : ObservableObject, IDisposable
     {
         UsedByAgents.Clear();
         foreach (var agent in _dataStore.Data.Agents
-                     .Where(agent => Includes(agent.SkillNames, skill))
+                     .Where(agent => agent.SkillIds.Contains(skill.Id))
                      .OrderBy(agent => agent.Name, StringComparer.CurrentCultureIgnoreCase))
         {
             UsedByAgents.Add(new RelatedItem(agent.Id, agent.Name, string.IsNullOrWhiteSpace(agent.IconGlyph) ? "✦" : agent.IconGlyph));
@@ -732,8 +716,8 @@ public partial class SkillsViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// True when <paramref name="label"/> is another skill's display name or name. Either would make the
-    /// label resolve to that other skill, since chats and agents match names first.
+    /// True when <paramref name="label"/> is another skill's display name or name. Chips and the model
+    /// see skills by these, so two skills sharing one couldn't be told apart.
     /// </summary>
     private bool HasConflictingLabel(string label, Skill? exclude)
         => _library.Any(skill =>

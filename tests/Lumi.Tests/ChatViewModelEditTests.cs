@@ -85,14 +85,14 @@ public sealed class ChatViewModelEditTests
             Assert.Same(agent, viewModel.ActiveAgent);
             Assert.Equal(agent.Name, viewModel.SelectedAgentName);
             Assert.Equal("claude-sonnet-4.6", viewModel.SelectedModel);
-            Assert.Equal(skill.Name, Assert.Single(viewModel.ActiveSkillNames));
+            Assert.Equal(skill.Id, Assert.Single(viewModel.ActiveSkillIds));
             Assert.Equal(activeMcp.Name, Assert.Single(viewModel.ActiveMcpServerNames));
             Assert.Equal(ModelContextWindowTiers.LongContext, viewModel.GetSelectedContextWindowTier());
 
             // Hydrating a historical turn is composer-only: merely opening Edit must not mutate the
             // persisted chat or route the live session before the user chooses Send.
             Assert.Null(chat.AgentId);
-            Assert.Empty(chat.ActiveSkillNames);
+            Assert.Empty(chat.ActiveSkillIds);
             Assert.Equal(inactiveForMessageMcp.Name, Assert.Single(chat.ActiveMcpServerNames));
             Assert.Equal("gpt-5-mini", chat.LastModelUsed);
             Assert.Equal("default", chat.LastContextWindowTierUsed);

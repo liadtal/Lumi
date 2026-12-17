@@ -16,7 +16,7 @@ namespace Lumi.Services;
 /// <param name="SyncSkillFiles">
 /// True when the change touched the skill library, so live sessions should reload their skills.
 /// </param>
-/// <param name="SkillNames">Names of the library skills a skill action returned or changed.</param>
+/// <param name="SkillIds">IDs of the library skills a skill action returned or changed.</param>
 public sealed record FeatureChangeResult(
     string Message,
     bool DataChanged = false,
@@ -29,7 +29,7 @@ public sealed record FeatureChangeResult(
     bool McpCatalogChanged = false,
     bool BackgroundJobsChanged = false,
     bool CapabilityContextChanged = false,
-    IReadOnlyList<string>? SkillNames = null);
+    IReadOnlyList<Guid>? SkillIds = null);
 
 public sealed class LumiFeatureManager
 {
@@ -1084,7 +1084,7 @@ public sealed class LumiFeatureManager
     private FeatureChangeResult ImportSkill(string? identifier)
     {
         var message = new StringBuilder(Text("FeatureManager_SkillImportNotNeeded", _dataStore.SkillLibrary.Root));
-        IReadOnlyList<string>? names = null;
+        IReadOnlyList<Guid>? ids = null;
         if (NormalizeOrNull(identifier) is not null)
         {
             var lookup = ResolveSkill(identifier);
@@ -1092,11 +1092,11 @@ public sealed class LumiFeatureManager
                 return Failure(lookup.Error!);
 
             message.Append('\n').Append(DescribeSkill(lookup.Item!));
-            names = [lookup.Item!.Name];
+            ids = [lookup.Item!.Id];
         }
 
         _dataStore.SkillLibrary.NotifyChanged();
-        return Success(message.ToString(), syncSkillFiles: true) with { SkillNames = names };
+        return Success(message.ToString(), syncSkillFiles: true) with { SkillIds = ids };
     }
 
     /// <summary>Rejects display names and descriptions that can't be a single-line front matter value.</summary>
@@ -1124,13 +1124,16 @@ public sealed class LumiFeatureManager
             && (string.Equals(skill.DisplayName, label, StringComparison.OrdinalIgnoreCase)
                 || string.Equals(skill.Name, label, StringComparison.OrdinalIgnoreCase)));
 
-    /// <summary>Finds a library skill by name, then by exact display name. Invalid skills are included.</summary>
+    /// <summary>Finds a library skill by ID, then name, then exact display name. Invalid skills are included.</summary>
     private LookupResult<Skill> ResolveSkill(string? identifier)
     {
         var entityName = Text(nameof(Loc.FeatureManager_EntitySkill));
         var normalized = NormalizeOrNull(identifier);
         if (normalized is null)
             return LookupResult<Skill>.Fail(Text("FeatureManager_IdentifierRequired", entityName));
+
+        if (Guid.TryParse(normalized, out var id) && _dataStore.SkillLibrary.FindById(id) is { } byId)
+            return LookupResult<Skill>.Ok(byId);
 
         var skills = _dataStore.SkillLibrary.List();
         var byName = skills
@@ -1178,7 +1181,7 @@ public sealed class LumiFeatureManager
             message.Append(Text("FeatureManager_SkillSizeWarning", FormatKb(bytes)));
 
         return Success(message.ToString(), syncSkillFiles: true, skillContentBytes: bytes, skillContentHash: hash)
-            with { SkillNames = [skill.Name] };
+            with { SkillIds = [skill.Id] };
     }
 
     private string DescribeSkillFiles(Skill skill)
@@ -1415,14 +1418,14 @@ public sealed class LumiFeatureManager
         var removedFromAgents = 0;
         foreach (var agent in _dataStore.Data.Agents)
         {
-            if (agent.SkillNames.RemoveAll(name => string.Equals(name, skill.Name, StringComparison.OrdinalIgnoreCase)) > 0)
+            if (agent.SkillIds.Remove(skill.Id))
                 removedFromAgents++;
         }
 
         var removedFromChats = 0;
         foreach (var chat in _dataStore.Data.Chats)
         {
-            if (chat.ActiveSkillNames.RemoveAll(name => string.Equals(name, skill.Name, StringComparison.OrdinalIgnoreCase)) > 0)
+            if (chat.ActiveSkillIds.Remove(skill.Id))
             {
                 _dataStore.MarkChatChanged(chat);
                 removedFromChats++;
@@ -1431,7 +1434,7 @@ public sealed class LumiFeatureManager
 
         return Success(
             Text("FeatureManager_SkillDeleted", skill.DisplayName, removedFromAgents, removedFromChats),
-            syncSkillFiles: true) with { SkillNames = [skill.Name] };
+            syncSkillFiles: true) with { SkillIds = [skill.Id] };
     }
 
     private FeatureChangeResult ListSkills(string? query)
@@ -1452,7 +1455,7 @@ public sealed class LumiFeatureManager
                 ? Text(nameof(Loc.FeatureManager_SkillsNone))
                 : Text("FeatureManager_SkillsNoMatch", query)
             : Text("FeatureManager_SkillsList", string.Join("\n", skills.Select(DescribeSkill)));
-        return new FeatureChangeResult(message, SkillNames: skills.Select(skill => skill.Name).ToArray());
+        return new FeatureChangeResult(message, SkillIds: skills.Select(skill => skill.Id).ToArray());
     }
 
     private FeatureChangeResult CreateLumi(
@@ -1470,6 +1473,10 @@ public sealed class LumiFeatureManager
         if (HasConflictingLabel(_dataStore.Data.Agents, normalizedName, static agent => agent.Name, static agent => agent.Id))
             return Failure(Text("FeatureManager_AgentDuplicateName", normalizedName));
 
+        var skillIdsResult = ResolveSkillIds(skillIdentifiers);
+        if (!skillIdsResult.Success)
+            return Failure(skillIdsResult.Error!);
+
         var mcpIdsResult = ResolveMcpIds(mcpServerIdentifiers);
         if (!mcpIdsResult.Success)
             return Failure(mcpIdsResult.Error!);
@@ -1481,7 +1488,7 @@ public sealed class LumiFeatureManager
             Description = NormalizeOrNull(description) ?? "",
             SystemPrompt = NormalizeOrNull(systemPrompt) ?? "",
             IconGlyph = NormalizeOrNull(iconGlyph) ?? "✦",
-            SkillNames = ResolveSkillNames(skillIdentifiers),
+            SkillIds = skillIdsResult.Items!,
             ToolNames = normalizedToolNames,
             HasExplicitToolSelection = normalizedToolNames.Count > 0,
             McpServerIds = mcpIdsResult.Items!
@@ -1535,7 +1542,12 @@ public sealed class LumiFeatureManager
             agent.IconGlyph = NormalizeOrNull(iconGlyph) ?? "✦";
 
         if (skillIdentifiers is not null)
-            agent.SkillNames = ResolveSkillNames(skillIdentifiers);
+        {
+            var skillIdsResult = ResolveSkillIds(skillIdentifiers);
+            if (!skillIdsResult.Success)
+                return Failure(skillIdsResult.Error!);
+            agent.SkillIds = skillIdsResult.Items!;
+        }
 
         if (toolNames is not null)
         {
@@ -1951,7 +1963,7 @@ public sealed class LumiFeatureManager
         var builtIn = skill.IsBuiltIn ? Text(nameof(Loc.FeatureManager_BuiltIn)) : Text(nameof(Loc.FeatureManager_Custom));
         var line = Text(
             "FeatureManager_SkillSummary",
-            skill.Name, skill.IconGlyph, skill.DisplayName, builtIn, SkillLibrary.ListFiles(skill).Count, skill.FolderPath,
+            skill.Id, skill.IconGlyph, skill.DisplayName, builtIn, SkillLibrary.ListFiles(skill).Count, skill.FolderPath,
             Preview(_localizeOutput ? skill.DisplayDescription : skill.Description));
         return skill.State == SkillState.Ok
             ? line
@@ -1960,9 +1972,7 @@ public sealed class LumiFeatureManager
 
     private string DescribeLumi(LumiAgent agent)
     {
-        var linkedSkills = agent.SkillNames.Count == 0
-            ? Text(nameof(Loc.FeatureManager_None))
-            : string.Join(", ", agent.SkillNames);
+        var linkedSkills = ResolveNames(agent.SkillIds, _dataStore.SkillLibrary.List(), static skill => skill.Id, static skill => skill.DisplayName);
         var linkedMcps = ResolveNames(agent.McpServerIds, _dataStore.Data.McpServers, static server => server.Id, static server => server.Name);
         var tools = !agent.HasToolRestrictions
             ? Text(nameof(Loc.Capability_AllTools))
@@ -2162,25 +2172,23 @@ public sealed class LumiFeatureManager
         };
     }
 
-    /// <summary>
-    /// Maps skill identifiers to the names a Lumi links. A library skill matches by name, then by
-    /// exact display name. Anything else is kept as written: it may be a Copilot or project skill
-    /// that only resolves in some chats, and a name that matches nothing is skipped harmlessly.
-    /// </summary>
-    private List<string> ResolveSkillNames(IEnumerable<string>? identifiers)
+    /// <summary>Maps skill identifiers (an ID, a folder name or a display name) to library skill IDs.</summary>
+    private LookupManyResult ResolveSkillIds(IEnumerable<string>? identifiers)
     {
-        var library = _dataStore.SkillLibrary.List();
-        var names = new List<string>();
+        if (identifiers is null)
+            return LookupManyResult.Ok([]);
+
+        var ids = new List<Guid>();
         foreach (var identifier in NormalizeList(identifiers))
         {
-            var skill = library.FirstOrDefault(item => string.Equals(item.Name, identifier, StringComparison.OrdinalIgnoreCase))
-                        ?? library.FirstOrDefault(item => string.Equals(item.DisplayName, identifier, StringComparison.OrdinalIgnoreCase));
-            var name = skill?.Name ?? identifier;
-            if (!names.Contains(name, StringComparer.OrdinalIgnoreCase))
-                names.Add(name);
+            var lookup = ResolveSkill(identifier);
+            if (!lookup.Success)
+                return LookupManyResult.Fail(lookup.Error!);
+            if (!ids.Contains(lookup.Item!.Id))
+                ids.Add(lookup.Item!.Id);
         }
 
-        return names;
+        return LookupManyResult.Ok(ids);
     }
 
     private LookupManyResult ResolveMcpIds(IEnumerable<string>? identifiers)

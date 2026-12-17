@@ -671,7 +671,7 @@ public sealed class ChatOrchestrationServiceTests
             var created = Assert.Single(store.Data.Chats);
             Assert.Equal(project.Id, created.ProjectId);
             Assert.Equal(agent.Id, created.AgentId);
-            Assert.Contains(skill.Name, created.ActiveSkillNames);
+            Assert.Contains(skill.Id, created.ActiveSkillIds);
             Assert.Contains("Ops", result);
             Assert.Contains("Daily Lumi", result);
         }

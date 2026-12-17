@@ -199,10 +199,10 @@ public sealed class AgentCard
     public string ChatCountLabel => ChatCount > 0
         ? ManagementText.Count(ChatCount, Loc.Lumis_ChatCountOne, Loc.Lumis_ChatCountMany)
         : Loc.Lumis_NoChats;
-    public string SkillsLabel => ManagementText.Count(Model.SkillNames.Count, Loc.Lumis_CapSkillsOne, Loc.Lumis_CapSkillsMany);
+    public string SkillsLabel => ManagementText.Count(Model.SkillIds.Count, Loc.Lumis_CapSkillsOne, Loc.Lumis_CapSkillsMany);
     public string ServersLabel => ManagementText.Count(Model.McpServerIds.Count, Loc.Lumis_CapServersOne, Loc.Lumis_CapServersMany);
     public string ToolsLabel => AgentsViewModel.DescribeTools(Model);
-    public bool HasSkills => Model.SkillNames.Count > 0;
+    public bool HasSkills => Model.SkillIds.Count > 0;
     public bool HasServers => Model.McpServerIds.Count > 0;
     public IRelayCommand OpenCommand { get; }
     public IRelayCommand ChatCommand { get; }

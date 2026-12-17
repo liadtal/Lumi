@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Lumi.Localization;
@@ -33,10 +34,11 @@ public sealed class SkillLibrary
     private const string DisplayNameKey = "lumi-name";
     private const string IconKey = "lumi-icon";
     private const string BuiltInKey = "lumi-builtin";
-    private const string LegacyIdKey = "lumi-id";
+    private const string IdKey = "lumi-id";
     private const int MaxBackupsPerSkill = 10;
     private static readonly TimeSpan DeletedRetention = TimeSpan.FromDays(30);
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+    private static readonly Guid LibraryNamespace = new("a8433fee-8974-4f77-aeb8-34c277add269");
 
     private readonly object _sync = new();
     private readonly Dictionary<string, CacheEntry> _cache = new(StringComparer.OrdinalIgnoreCase);
@@ -101,10 +103,47 @@ public sealed class SkillLibrary
                 _cache.Remove(stale);
         }
 
-        return skills
+        return ResolveDuplicateIds(skills)
             .OrderBy(static skill => skill.CreatedAt)
             .ThenBy(static skill => skill.Name, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+    }
+
+    // Two folders can carry the same lumi-id when a folder was copied by hand. The first by folder name
+    // keeps it; the others use the id derived from their folder name until Lumi next saves them.
+    private static List<Skill> ResolveDuplicateIds(List<Skill> skills)
+    {
+        var claimed = new HashSet<Guid>();
+        var resolved = new List<Skill>(skills.Count);
+        foreach (var skill in skills
+                     .OrderBy(static skill => skill.HasStoredId ? 0 : 1)
+                     .ThenBy(static skill => Path.GetFileName(skill.FolderPath), StringComparer.OrdinalIgnoreCase))
+        {
+            if (claimed.Add(skill.Id) || !skill.HasStoredId)
+            {
+                resolved.Add(skill);
+                continue;
+            }
+
+            var derived = DeriveId(Path.GetFileName(skill.FolderPath));
+            claimed.Add(derived);
+            resolved.Add(new Skill
+            {
+                Id = derived,
+                HasDuplicateId = true,
+                Name = skill.Name,
+                DisplayName = skill.DisplayName,
+                Description = skill.Description,
+                IconGlyph = skill.IconGlyph,
+                IsBuiltIn = skill.IsBuiltIn,
+                CreatedAt = skill.CreatedAt,
+                FolderPath = skill.FolderPath,
+                State = skill.State,
+                Error = skill.Error
+            });
+        }
+
+        return resolved;
     }
 
     /// <summary>The usable skill with this name, matched case-insensitively as the runtime does.</summary>
@@ -113,6 +152,31 @@ public sealed class SkillLibrary
             ? null
             : List().FirstOrDefault(skill =>
                 skill.State == SkillState.Ok && string.Equals(skill.Name, name, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The usable skill with this id.</summary>
+    public Skill? FindById(Guid id)
+        => id == Guid.Empty
+            ? null
+            : List().FirstOrDefault(skill => skill.State == SkillState.Ok && skill.Id == id);
+
+    /// <summary>
+    /// The id of a library folder that has no <c>lumi-id</c>: a name-based UUID (version 5) of its folder
+    /// name, so it stays the same across starts and machines.
+    /// </summary>
+    public static Guid DeriveId(string folderName) => NameBasedGuid(LibraryNamespace, folderName);
+
+    // RFC 9562 version 5: SHA-1 over the namespace and the lower-cased name, so names match as the runtime matches them.
+    private static Guid NameBasedGuid(Guid ns, string name)
+    {
+        var nameBytes = Encoding.UTF8.GetBytes((name ?? "").Trim().ToLowerInvariant());
+        var data = new byte[16 + nameBytes.Length];
+        ns.TryWriteBytes(data, bigEndian: true, out _);
+        nameBytes.CopyTo(data, 16);
+        var hash = SHA1.HashData(data);
+        hash[6] = (byte)((hash[6] & 0x0F) | 0x50);
+        hash[8] = (byte)((hash[8] & 0x3F) | 0x80);
+        return new Guid(hash.AsSpan(0, 16), bigEndian: true);
+    }
 
     /// <summary>The instructions (the body of <c>SKILL.md</c>), read from disk on every call.</summary>
     public string? ReadInstructions(string? name)
@@ -230,6 +294,10 @@ public sealed class SkillLibrary
                        && !Directory.Exists(Path.Combine(Root, requested))
                 ? requested
                 : CreateUniqueName(draft.Name ?? draft.DisplayName, reservedNames);
+            var id = draft.Id is { } requestedId && requestedId != Guid.Empty && !List().Any(skill => skill.Id == requestedId)
+                ? requestedId
+                : Guid.NewGuid();
+            draft = draft with { Id = id };
 
             Directory.CreateDirectory(Root);
             var staging = Path.Combine(Root, $".staging-{Guid.NewGuid():N}");
@@ -274,7 +342,7 @@ public sealed class SkillLibrary
         lock (_sync)
         {
             var prior = TryReadAllText(skill.FilePath) ?? "";
-            var text = PatchSkillFile(prior, skill.Name, draft with { IsBuiltIn = draft.IsBuiltIn || skill.IsBuiltIn });
+            var text = PatchSkillFile(prior, skill.Name, draft with { Id = skill.Id, IsBuiltIn = draft.IsBuiltIn || skill.IsBuiltIn });
             if (string.Equals(prior, text, StringComparison.Ordinal))
                 return skill;
 
@@ -520,7 +588,7 @@ public sealed class SkillLibrary
         yield return (DisplayNameKey, draft.DisplayName);
         yield return (IconKey, string.IsNullOrWhiteSpace(draft.IconGlyph) ? DefaultIcon : draft.IconGlyph);
         yield return (BuiltInKey, draft.IsBuiltIn ? "true" : null);
-        yield return (LegacyIdKey, draft.LegacyId?.ToString());
+        yield return (IdKey, draft.Id?.ToString());
     }
 
     private sealed record Block(string? Key, List<string> Lines);
@@ -621,6 +689,7 @@ public sealed class SkillLibrary
         {
             return new Skill
             {
+                Id = DeriveId(folderName),
                 Name = folderName,
                 DisplayName = folderName,
                 FolderPath = folder,
@@ -634,8 +703,13 @@ public sealed class SkillLibrary
         var metadata = frontmatter.GetMap(MetadataKey);
         var displayName = NullIfEmpty(PackText.SingleLine(metadata?.GetValueOrDefault(DisplayNameKey)));
         var icon = PackText.SingleLine(metadata?.GetValueOrDefault(IconKey));
+        var storedId = Guid.TryParse(metadata?.GetValueOrDefault(IdKey)?.Trim(), out var parsedId) && parsedId != Guid.Empty
+            ? parsedId
+            : (Guid?)null;
         return new Skill
         {
+            Id = storedId ?? DeriveId(folderName),
+            HasStoredId = storedId is not null,
             Name = name ?? folderName,
             DisplayName = displayName ?? name ?? folderName,
             Description = frontmatter.GetString("description")?.Trim() ?? "",
@@ -829,7 +903,7 @@ public sealed class SkillLibrary
 
 /// <summary>What a skill says: the parts of <c>SKILL.md</c> Lumi writes.</summary>
 /// <param name="Name">The name to use when free; otherwise one is derived from <paramref name="DisplayName"/>.</param>
-/// <param name="LegacyId">The id an older version gave the skill; recorded in the front matter, never read.</param>
+/// <param name="Id">The skill's id (<c>metadata.lumi-id</c>). A new skill keeps it when it is set and no other skill has it, and gets a new id otherwise; a save always keeps the skill's own id.</param>
 /// <param name="CreatedAt">Set as the folder's creation time, so the library keeps its order.</param>
 public sealed record SkillDraft(
     string DisplayName,
@@ -838,9 +912,9 @@ public sealed record SkillDraft(
     string? IconGlyph = null,
     bool IsBuiltIn = false,
     string? Name = null,
-    Guid? LegacyId = null,
+    Guid? Id = null,
     DateTimeOffset? CreatedAt = null)
 {
     public static SkillDraft From(Skill skill, string body)
-        => new(skill.DisplayName, skill.Description, body, skill.IconGlyph, skill.IsBuiltIn);
+        => new(skill.DisplayName, skill.Description, body, skill.IconGlyph, skill.IsBuiltIn, Id: skill.Id);
 }

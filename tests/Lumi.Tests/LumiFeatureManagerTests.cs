@@ -78,17 +78,17 @@ public sealed class LumiFeatureManagerTests
             var manager = new LumiFeatureManager(store);
             var created = manager.ManageSkills("create", name: "Review skill", content: "Instructions");
             var skill = Assert.Single(store.SkillLibrary.List());
-            Assert.Equal([skill.Name], created.SkillNames);
+            Assert.Equal([skill.Id], created.SkillIds);
 
             var updated = manager.ManageSkills("update", identifier: "Review skill", description: "Updated");
-            Assert.Equal([skill.Name], updated.SkillNames);
+            Assert.Equal([skill.Id], updated.SkillIds);
 
             store.SkillLibrary.Create(new SkillDraft("Other", "", "Other instructions"));
             var listed = manager.ManageSkills("list", query: "Review skill");
             Assert.False(listed.DataChanged);
-            Assert.Equal([skill.Name], listed.SkillNames);
-            Assert.Empty(manager.ManageSkills("list", query: "missing").SkillNames!);
-            Assert.Null(manager.ManageSkills("update", identifier: "missing", description: "None").SkillNames);
+            Assert.Equal([skill.Id], listed.SkillIds);
+            Assert.Empty(manager.ManageSkills("list", query: "missing").SkillIds!);
+            Assert.Null(manager.ManageSkills("update", identifier: "missing", description: "None").SkillIds);
         }
         finally { CleanupDir(dir); }
     }
@@ -303,13 +303,13 @@ public sealed class LumiFeatureManagerTests
             {
                 Id = Guid.NewGuid(),
                 Name = "Skillful Lumi",
-                SkillNames = [skill.Name, "external-skill"]
+                SkillIds = [skill.Id]
             };
             var chat = new Chat
             {
                 Id = Guid.NewGuid(),
                 Title = "Skill Chat",
-                ActiveSkillNames = [skill.Name.ToUpperInvariant()]
+                ActiveSkillIds = [skill.Id]
             };
             data.Agents.Add(agent);
             data.Chats.Add(chat);
@@ -321,8 +321,8 @@ public sealed class LumiFeatureManagerTests
             Assert.True(result.SyncSkillFiles);
             Assert.Empty(store.SkillLibrary.List());
             Assert.False(Directory.Exists(skill.FolderPath));
-            Assert.Equal(["external-skill"], agent.SkillNames);
-            Assert.Empty(chat.ActiveSkillNames);
+            Assert.Empty(agent.SkillIds);
+            Assert.Empty(chat.ActiveSkillIds);
         }
         finally { CleanupDir(dir); }
     }
@@ -690,7 +690,7 @@ public sealed class LumiFeatureManagerTests
             Assert.True(result.DataChanged);
             Assert.True(result.SyncSkillFiles);
             var skill = Assert.Single(store.SkillLibrary.List());
-            Assert.Equal([skill.Name], result.SkillNames);
+            Assert.Equal([skill.Id], result.SkillIds);
             Assert.Equal("Release Notes", skill.DisplayName);
             Assert.Equal("Writes notes", skill.Description);
             Assert.Equal("📝", skill.IconGlyph);
@@ -835,7 +835,7 @@ public sealed class LumiFeatureManagerTests
             // Callers only act on results that report a change, and the session reload is that action.
             Assert.True(result.DataChanged);
             Assert.True(result.SyncSkillFiles);
-            Assert.Equal([skill.Name], result.SkillNames);
+            Assert.Equal([skill.Id], result.SkillIds);
             Assert.Contains(dir, result.Message);
             Assert.Equal(1, raised);
             Assert.Equal("old body", Body(store, skill));
@@ -919,7 +919,7 @@ public sealed class LumiFeatureManagerTests
             Assert.Equal(skill.FolderPath, updated.FolderPath);
             Assert.Equal("New Name", updated.DisplayName);
             Assert.Equal("aaa DONE bbb", Body(store, skill));
-            Assert.Equal([skill.Name], result.SkillNames);
+            Assert.Equal([skill.Id], result.SkillIds);
         }
         finally { CleanupDir(dir); }
     }
@@ -1138,7 +1138,7 @@ public sealed class LumiFeatureManagerTests
     }
 
     [Fact]
-    public void ManageLumis_SkillIdentifiers_ResolveToSkillNames()
+    public void ManageLumis_SkillIdentifiers_ResolveToLibrarySkillIds()
     {
         var dir = NewTempSkillsDir();
         try
@@ -1146,11 +1146,11 @@ public sealed class LumiFeatureManagerTests
             var (store, manager, skill) = NewSkillStore(dir, "body", name: "Code Review");
 
             var result = manager.ManageLumis("create", name: "Reviewer", systemPrompt: "Review code.",
-                skillIdentifiers: ["code review", "copilot-external-skill"]);
+                skillIdentifiers: ["code review", skill.Name]);
 
             Assert.True(result.DataChanged);
             var agent = Assert.Single(store.Data.Agents);
-            Assert.Equal([skill.Name, "copilot-external-skill"], agent.SkillNames);
+            Assert.Equal([skill.Id], agent.SkillIds);
         }
         finally { CleanupDir(dir); }
     }

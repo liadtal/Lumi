@@ -30,7 +30,8 @@ public class ChatForkFactoryTests
         ProjectId = Guid.NewGuid(),
         AgentId = Guid.NewGuid(),
         TagId = Guid.NewGuid(),
-        ActiveSkillNames = ["code-helper", "pdf"],
+        ActiveSkillIds = [Guid.NewGuid()],
+        ActiveExternalSkillNames = ["pdf"],
         ActiveMcpServerNames = ["lumi-mcp"],
         HasExplicitMcpServerSelection = true,
         SdkAgentName = "Coding Lumi",
@@ -63,7 +64,8 @@ public class ChatForkFactoryTests
         Assert.Equal(source.ProjectId, fork.ProjectId);
         Assert.Equal(source.AgentId, fork.AgentId);
         Assert.Equal(source.TagId, fork.TagId);
-        Assert.Equal(source.ActiveSkillNames, fork.ActiveSkillNames);
+        Assert.Equal(source.ActiveSkillIds, fork.ActiveSkillIds);
+        Assert.Equal(source.ActiveExternalSkillNames, fork.ActiveExternalSkillNames);
         Assert.Equal(source.ActiveMcpServerNames, fork.ActiveMcpServerNames);
         Assert.True(fork.HasExplicitMcpServerSelection);
         Assert.Equal(source.SdkAgentName, fork.SdkAgentName);

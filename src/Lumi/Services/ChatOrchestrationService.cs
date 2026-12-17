@@ -423,14 +423,14 @@ public sealed class ChatOrchestrationService : IDisposable
             if (!string.IsNullOrWhiteSpace(agent) && lumi is null)
                 return CreateSetupError($"No Lumi/agent matches \"{agent}\".");
 
-            var skillNames = new List<string>();
+            var skillIds = new List<Guid>();
             foreach (var s in skills ?? [])
             {
                 var skill = ResolveSkill(s);
                 if (skill is null)
                     return CreateSetupError($"No skill matches \"{s}\".");
-                if (!skillNames.Contains(skill.Name, StringComparer.OrdinalIgnoreCase))
-                    skillNames.Add(skill.Name);
+                if (!skillIds.Contains(skill.Id))
+                    skillIds.Add(skill.Id);
             }
 
             var now = _now();
@@ -452,7 +452,7 @@ public sealed class ChatOrchestrationService : IDisposable
                 ProjectId = proj?.Id,
                 AgentId = lumi?.Id,
                 SdkAgentName = string.IsNullOrWhiteSpace(agent) ? parentChat?.SdkAgentName : null,
-                ActiveSkillNames = skillNames,
+                ActiveSkillIds = skillIds,
                 LastModelUsed = string.IsNullOrWhiteSpace(model)
                     ? FromParentOr(parentChat?.LastModelUsed, settings.PreferredModel)
                     : model.Trim(),
@@ -1140,16 +1140,12 @@ public sealed class ChatOrchestrationService : IDisposable
     private ChatTag? ResolveTag(string? identifier)
         => ResolveByIdOrName(_dataStore.Data.ChatTags, identifier, tag => tag.Id, tag => tag.Name);
 
-    /// <summary>A library skill by its invocation name, falling back to its display name.</summary>
+    /// <summary>A library skill by id, invocation name or display name.</summary>
     private Skill? ResolveSkill(string? identifier)
     {
-        var normalized = (identifier ?? "").Trim();
-        if (normalized.Length == 0)
-            return null;
-
         var librarySkills = _dataStore.SkillLibrary.List().Where(static skill => skill.State == SkillState.Ok).ToList();
-        return librarySkills.FirstOrDefault(skill => string.Equals(skill.Name, normalized, StringComparison.OrdinalIgnoreCase))
-               ?? librarySkills.FirstOrDefault(skill => string.Equals(skill.DisplayName, normalized, StringComparison.OrdinalIgnoreCase));
+        return ResolveByIdOrName(librarySkills, identifier, s => s.Id, s => s.Name)
+               ?? ResolveByIdOrName(librarySkills, identifier, s => s.Id, s => s.DisplayName);
     }
 
     private static T? ResolveByIdOrName<T>(

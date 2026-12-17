@@ -488,7 +488,7 @@ internal sealed class LumiDebugBridge : IAsyncDisposable
         var now = DateTimeOffset.Now;
         var project = ResolveProject(args, required: false);
         var agent = ResolveAgent(args, required: false);
-        var skillNames = ResolveSkills(args).Select(skill => skill.Name).ToList();
+        var skillIds = ResolveSkills(args).Select(skill => skill.Id).ToList();
         var mcpServerNames = GetStringArray(args, "mcpServerNames");
         var title = GetString(args, "title")?.Trim();
         if (string.IsNullOrWhiteSpace(title))
@@ -501,7 +501,7 @@ internal sealed class LumiDebugBridge : IAsyncDisposable
             UpdatedAt = now,
             ProjectId = project?.Id,
             AgentId = agent?.Id,
-            ActiveSkillNames = skillNames,
+            ActiveSkillIds = skillIds,
             ActiveMcpServerNames = mcpServerNames,
             HasExplicitMcpServerSelection = mcpServerNames.Count > 0,
             LastModelUsed = GetString(args, "model") ?? _dataStore.Data.Settings.PreferredModel,
@@ -1550,7 +1550,10 @@ internal sealed class LumiDebugBridge : IAsyncDisposable
         var skills = _dataStore.SkillLibrary.List().Where(static skill => skill.State == SkillState.Ok).ToList();
         foreach (var identifier in identifiers.Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            var skill = skills.FirstOrDefault(candidate =>
+            var skill = (Guid.TryParse(identifier, out var skillId)
+                            ? skills.FirstOrDefault(candidate => candidate.Id == skillId)
+                            : null)
+                        ?? skills.FirstOrDefault(candidate =>
                             string.Equals(candidate.Name, identifier, StringComparison.OrdinalIgnoreCase))
                         ?? skills.FirstOrDefault(candidate =>
                             string.Equals(candidate.DisplayName, identifier, StringComparison.OrdinalIgnoreCase));
@@ -1923,7 +1926,8 @@ internal sealed class LumiDebugBridge : IAsyncDisposable
             chat.IsSessionActive,
             chat.HasBackgroundActivity,
             chat.HasUnreadMessages,
-            activeSkillNames = chat.ActiveSkillNames,
+            activeSkillIds = chat.ActiveSkillIds,
+            activeExternalSkillNames = chat.ActiveExternalSkillNames,
             activeMcpServerNames = chat.ActiveMcpServerNames,
             chat.HasExplicitMcpServerSelection,
             chat.LastModelUsed,
@@ -2051,6 +2055,7 @@ internal sealed class LumiDebugBridge : IAsyncDisposable
     private static object SkillSummary(Skill skill)
         => new
         {
+            id = skill.Id,
             skill.Name,
             skill.DisplayName,
             skill.Description,
@@ -2071,7 +2076,7 @@ internal sealed class LumiDebugBridge : IAsyncDisposable
             agent.Description,
             agent.IconGlyph,
             systemPromptLength = agent.SystemPrompt.Length,
-            skillNames = agent.SkillNames,
+            skillIds = agent.SkillIds,
             toolNames = agent.ToolNames,
             agent.HasExplicitToolSelection,
             agent.HasToolRestrictions,

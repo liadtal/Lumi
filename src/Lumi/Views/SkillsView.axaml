@@ -318,6 +318,17 @@
                 </StackPanel>
               </DockPanel>
             </Border>
+
+            <!-- The folder had another folder's id (it was copied), so it got an id of its own -->
+            <Border x:Name="SkillDuplicateIdBanner" IsVisible="{Binding IsDuplicateIdSkill}" CornerRadius="10"
+                    Background="{DynamicResource Mg.WarningBackground}" Padding="14,12">
+              <StackPanel Spacing="3">
+                <TextBlock Text="{loc:Str Skills_DuplicateIdTitle}" FontWeight="SemiBold" FontSize="13"
+                           Foreground="{DynamicResource Brush.WarningDefault}" />
+                <TextBlock Text="{loc:Str Skills_DuplicateIdText}" TextWrapping="Wrap" FontSize="12.5"
+                           Foreground="{DynamicResource Brush.TextPrimary}" />
+              </StackPanel>
+            </Border>
             <!-- Hero -->
             <DockPanel>
               <Button x:Name="SkillIconPickerButton" DockPanel.Dock="Left" Classes="mg-tile-button"

@@ -1362,7 +1362,7 @@ public sealed class RemoteProjectionTests
         data.Projects.Add(new Project { Id = projectId, Name = "Lumi", Instructions = "Be great" });
         data.Chats.Add(new Chat { Id = targetChatId, Title = "A", ProjectId = projectId });
         data.Chats.Add(new Chat { Id = sourceChatId, Title = "B", ProjectId = projectId });
-        data.Agents.Add(new LumiAgent { Id = Guid.NewGuid(), Name = "Daily", SkillNames = ["doc"] });
+        data.Agents.Add(new LumiAgent { Id = Guid.NewGuid(), Name = "Daily", SkillIds = [Guid.NewGuid()] });
         data.Memories.Add(new Memory { Id = Guid.NewGuid(), Key = "Name", Content = "Adir", Category = "Personal" });
         data.McpServers.Add(new McpServer { Id = Guid.NewGuid(), Name = "github", IsEnabled = true });
         data.BackgroundJobs.Add(new BackgroundJob

@@ -138,7 +138,7 @@ public sealed class AppNavigationHistoryTests
         switch (page)
         {
             case 2: vm.ProjectsVM.OpenById(data.Projects[0].Id); break;
-            case 3: vm.SkillsVM.OpenByName("skill"); break;
+            case 3: vm.SkillsVM.OpenById(vm.SkillsVM.Skills[0].Id); break;
             case 4: vm.AgentsVM.OpenById(data.Agents[0].Id); break;
             case 5: vm.MemoriesVM.EditMemoryCommand.Execute(data.Memories[0]); break;
             case 6: vm.McpServersVM.OpenById(data.McpServers[0].Id); break;
@@ -831,10 +831,10 @@ public sealed class AppNavigationHistoryTests
         Assert.False(external.ContainsNavigationItem(key));
     }
 
-    private static (object? Id, bool IsEditing) CurrentEditor(MainViewModel vm, int page) => page switch
+    private static (Guid? Id, bool IsEditing) CurrentEditor(MainViewModel vm, int page) => page switch
     {
         2 => (vm.ProjectsVM.SelectedProject?.Id, vm.ProjectsVM.IsEditing),
-        3 => (vm.SkillsVM.SelectedSkill?.Name, vm.SkillsVM.IsEditing),
+        3 => (vm.SkillsVM.SelectedSkill?.Id, vm.SkillsVM.IsEditing),
         4 => (vm.AgentsVM.SelectedAgent?.Id, vm.AgentsVM.IsEditing),
         5 => (vm.MemoriesVM.SelectedMemory?.Id, vm.MemoriesVM.IsEditing),
         6 => (vm.McpServersVM.SelectedServer?.Id, vm.McpServersVM.IsEditing),

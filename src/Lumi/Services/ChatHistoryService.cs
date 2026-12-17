@@ -525,16 +525,11 @@ public sealed class ChatHistoryService
     {
         var names = new List<string>();
 
-        foreach (var skillName in SnapshotList(chat.ActiveSkillNames))
+        foreach (var skillId in SnapshotList(chat.ActiveSkillIds))
         {
-            if (string.IsNullOrWhiteSpace(skillName))
-                continue;
-
-            var skill = snapshot.Skills.FirstOrDefault(candidate =>
-                candidate.State == SkillState.Ok && string.Equals(candidate.Name, skillName, StringComparison.OrdinalIgnoreCase));
-            names.Add(skill is not null && !string.IsNullOrWhiteSpace(skill.DisplayName)
-                ? skill.DisplayName.Trim()
-                : skillName.Trim());
+            var skill = snapshot.Skills.FirstOrDefault(candidate => candidate.Id == skillId);
+            if (skill is not null && !string.IsNullOrWhiteSpace(skill.DisplayName))
+                names.Add(skill.DisplayName.Trim());
         }
 
         var distinct = names.Distinct(StringComparer.OrdinalIgnoreCase).ToList();

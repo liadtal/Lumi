@@ -442,7 +442,7 @@ public partial class ChatViewModel
             HasMcpSelection = true,
             Attachments = explicitAttachmentPaths?.ToList()
                 ?? (CurrentChat?.Id == chatId ? PendingAttachments.ToList() : []),
-            ActiveSkills = BuildSkillReferences(ActiveSkillNames),
+            ActiveSkills = BuildSkillReferences(ActiveSkillIds, _activeExternalSkillNames),
             SteerDelivery = MessageSteerState.Queued,
             IsPendingPausedSend = chat.IsPaused,
             CanSendNowWhenQueued = IsChatRuntimeActive(chatId) && !chat.IsPaused,

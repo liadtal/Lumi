@@ -253,7 +253,7 @@ public sealed class ManagementPagesViewModelTests : IDisposable
     {
         var store = Store(new AppData());
         var skill = store.AddSkill("Citations");
-        var agent = new LumiAgent { Name = "Researcher", IconGlyph = "🔬", SkillNames = [skill.Name] };
+        var agent = new LumiAgent { Name = "Researcher", IconGlyph = "🔬", SkillIds = [skill.Id] };
         store.Data.Agents.Add(agent);
         var vm = new SkillsViewModel(store);
         Guid? opened = null;

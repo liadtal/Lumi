@@ -3459,7 +3459,7 @@ public sealed class RemoteCommandRouterSurfaceTests
                             owner.ResolveSelectedModelForChat(chat)),
                         chat.ProjectId,
                         chat.AgentId,
-                        [.. owner.ActiveSkillNames],
+                        [.. owner.ActiveSkillIds],
                         [.. owner.ActiveMcpServerNames]);
                     return Task.FromResult<string?>("Synthetic post-creation failure.");
                 });
@@ -3488,7 +3488,7 @@ public sealed class RemoteCommandRouterSurfaceTests
             Assert.Equal(ModelContextWindowTiers.LongContext, snapshot.ContextWindowTier);
             Assert.Equal(project.Id, snapshot.ProjectId);
             Assert.Equal(agent.Id, snapshot.AgentId);
-            Assert.Equal([skill.Name], snapshot.SkillNames);
+            Assert.Equal([skill.Id], snapshot.SkillIds);
             Assert.Equal([mcp.Name], snapshot.McpNames);
         });
 
@@ -3806,6 +3806,6 @@ public sealed class RemoteCommandRouterSurfaceTests
         string? ContextWindowTier,
         Guid? ProjectId,
         Guid? AgentId,
-        IReadOnlyList<string> SkillNames,
+        IReadOnlyList<Guid> SkillIds,
         IReadOnlyList<string> McpNames);
 }

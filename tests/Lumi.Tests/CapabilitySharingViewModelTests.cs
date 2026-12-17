@@ -33,7 +33,7 @@ public sealed class CapabilitySharingViewModelTests
             Name = "Research Buddy",
             SystemPrompt = "Research carefully.",
             IconGlyph = "🔎",
-            SkillNames = [skill.Name],
+            SkillIds = [skill.Id],
             McpServerIds = [server.Id]
         };
         store.Data.McpServers.Add(server);
@@ -188,8 +188,8 @@ public sealed class CapabilitySharingViewModelTests
         File.WriteAllText(path, "---\nname: pdf-processing\ndescription: PDFs.\n---\n\nUse pdfplumber.\n");
         var store = NewStore();
         var sheet = new ImportSheetViewModel(store);
-        string? opened = null;
-        sheet.OpenSkillRequested += name => opened = name;
+        (SharedCapabilityKind Kind, Guid Id)? opened = null;
+        sheet.OpenItemRequested += (kind, id) => opened = (kind, id);
         try
         {
             sheet.Open();
@@ -205,7 +205,7 @@ public sealed class CapabilitySharingViewModelTests
 
             Assert.False(sheet.IsOpen);
             var imported = Assert.Single(store.SkillLibrary.List());
-            Assert.Equal(imported.Name, opened);
+            Assert.Equal((SharedCapabilityKind.Skill, imported.Id), opened);
             Assert.Equal("Pdf Processing", imported.DisplayName);
         }
         finally

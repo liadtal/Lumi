@@ -3211,13 +3211,13 @@ public sealed class MobileStateCorrectnessTests
     {
         var suffix = new string('z', 4096);
         var fullContent = new string('x', RemoteProtocol.MobileToolInputLimit) + suffix;
-        const string skillId = "long-skill";
+        var skillId = Guid.NewGuid();
         var sink = new RecordingSink
         {
             LibraryItem = new RemoteLibraryItem
             {
                 Resource = RemoteProtocol.Resources.Skills,
-                Identifier = skillId,
+                Identifier = skillId.ToString(),
                 Name = "Long skill",
                 Description = "Description",
                 Body = fullContent,
@@ -3232,8 +3232,8 @@ public sealed class MobileStateCorrectnessTests
             [
                 new RemoteSkill
                 {
-                    Name = skillId,
-                    DisplayName = "Long skill",
+                    Id = skillId,
+                    Name = "Long skill",
                     Content = RemoteProtocol.TruncateForMobile(
                         fullContent,
                         RemoteProtocol.MobileToolInputLimit)
@@ -3251,20 +3251,20 @@ public sealed class MobileStateCorrectnessTests
     [Fact]
     public async Task DelayedLibrarySaveDoesNotCloseANewerEditor()
     {
-        const string firstId = "first";
-        const string secondId = "second";
+        var firstId = Guid.NewGuid();
+        var secondId = Guid.NewGuid();
         var sink = new DeferredLibrarySink(
             new RemoteLibraryItem
             {
                 Resource = RemoteProtocol.Resources.Skills,
-                Identifier = firstId,
+                Identifier = firstId.ToString(),
                 Name = "First",
                 Body = "First body"
             },
             new RemoteLibraryItem
             {
                 Resource = RemoteProtocol.Resources.Skills,
-                Identifier = secondId,
+                Identifier = secondId.ToString(),
                 Name = "Second",
                 Body = "Second body"
             });
@@ -3273,8 +3273,8 @@ public sealed class MobileStateCorrectnessTests
         {
             Skills =
             [
-                new RemoteSkill { Name = firstId, DisplayName = "First" },
-                new RemoteSkill { Name = secondId, DisplayName = "Second" }
+                new RemoteSkill { Id = firstId, Name = "First" },
+                new RemoteSkill { Id = secondId, Name = "Second" }
             ]
         });
 
@@ -3289,7 +3289,7 @@ public sealed class MobileStateCorrectnessTests
         await saveFirst;
 
         Assert.True(library.IsEditing);
-        Assert.Equal(secondId, library.SelectedEntry?.Identifier);
+        Assert.Equal(secondId.ToString(), library.SelectedEntry?.Identifier);
         Assert.Equal("Unsaved second edit", library.EditBody);
     }
 
@@ -3348,7 +3348,7 @@ public sealed class MobileStateCorrectnessTests
         chat.ApplyLibraryCatalogs(new RemoteLibrary
         {
             Projects = [new RemoteProject { Id = Guid.NewGuid(), Name = "Renamed project" }],
-            Skills = [new RemoteSkill { Name = "project-skill", DisplayName = "Project skill", IconGlyph = "✦" }],
+            Skills = [new RemoteSkill { Id = Guid.NewGuid(), Name = "Project skill", IconGlyph = "✦" }],
             Lumis = [new RemoteLumi { Id = Guid.NewGuid(), Name = "Project Lumi", IconGlyph = "◉" }],
             McpServers = [new RemoteMcpServer { Id = Guid.NewGuid(), Name = "Project MCP", IsEnabled = true }]
         });

@@ -15,7 +15,6 @@ public sealed class SkillFolderMigrationTests : IDisposable
     private static readonly Guid SecondNotesId = Guid.Parse("44444444-4444-4444-4444-444444444444");
     private static readonly Guid SluggedId = Guid.Parse("55555555-5555-5555-5555-555555555555");
     private static readonly Guid UnicodeId = Guid.Parse("66666666-6666-6666-6666-666666666666");
-    private static readonly Guid DeletedId = Guid.Parse("77777777-7777-7777-7777-777777777777");
 
     private readonly TempSkillLibrary _skills = new();
 
@@ -93,7 +92,7 @@ public sealed class SkillFolderMigrationTests : IDisposable
     [Fact]
     public void APartialRun_IsResumedWithoutDuplicatingTheSkillsItAlreadyMoved()
     {
-        new SkillLibrary(_skills.Root).Create(new SkillDraft("Tone", "Friendly", "MOVED_EARLIER", LegacyId: ToneId));
+        new SkillLibrary(_skills.Root).Create(new SkillDraft("Tone", "Friendly", "MOVED_EARLIER", Id: ToneId));
         File.WriteAllText(
             Path.Combine(_skills.Root, ".migration.json"),
             JsonSerializer.Serialize(new Dictionary<Guid, string> { [ToneId] = "tone" }, AppDataJsonContext.Default.DictionaryGuidString));
@@ -141,57 +140,34 @@ public sealed class SkillFolderMigrationTests : IDisposable
     }
 
     [Fact]
-    public void LegacyLinks_OnLumisAndChats_BecomeSkillNames()
+    public void LinksOnLumisAndChats_KeepWorking_WithoutBeingRewritten()
     {
-        var data = JsonSerializer.Deserialize(
-            $$"""
-            {
-              "skills": [ { "id": "{{ToneId}}", "name": "Tone", "content": "Be kind." } ],
-              "agents": [
-                { "name": "Old", "skillIds": [ "{{ToneId}}", "{{DeletedId}}" ] },
-                { "name": "Current", "skillIds": [ "{{ToneId}}" ], "skillNames": [ "external-skill" ] }
-              ]
-            }
-            """,
-            AppDataJsonContext.Default.AppData)!;
-        var legacyChat = new Chat
-        {
-            ActiveSkillNames = ["already-there"],
-            LegacyActiveSkillIds = [ToneId, DeletedId],
-            LegacyActiveExternalSkillNames = ["external-skill", "Already-There"],
-        };
-        var currentChat = new Chat { ActiveSkillNames = ["kept"] };
-        data.Chats = [legacyChat, currentChat];
+        var agent = new LumiAgent { Name = "Writer", SkillIds = [ToneId] };
+        var chat = new Chat { ActiveSkillIds = [ToneId, FirstNotesId] };
+        var data = LegacyData();
+        data.Agents = [agent];
+        data.Chats = [chat];
 
         var store = new DataStore(data, _skills.Root);
 
-        Assert.Equal(["tone"], store.Data.Agents.Single(agent => agent.Name == "Old").SkillNames);
-        Assert.Equal(["external-skill"], store.Data.Agents.Single(agent => agent.Name == "Current").SkillNames);
-        Assert.Equal(["already-there", "tone", "external-skill"], legacyChat.ActiveSkillNames);
-        Assert.Empty(legacyChat.LegacyActiveSkillIds);
-        Assert.Empty(legacyChat.LegacyActiveExternalSkillNames);
-        Assert.Equal(["kept"], currentChat.ActiveSkillNames);
+        Assert.Equal([ToneId], agent.SkillIds);
+        Assert.Equal([ToneId, FirstNotesId], chat.ActiveSkillIds);
+        Assert.Equal("tone", store.SkillLibrary.FindById(ToneId)?.Name);
+        Assert.Equal("notes", store.SkillLibrary.FindById(FirstNotesId)?.Name);
+        Assert.All(store.SkillLibrary.List(), skill => Assert.True(skill.HasStoredId));
     }
 
     [Fact]
-    public void AFailedMigration_DoesNotStopStartup_AndLeavesLumiLinksToRetry()
+    public void AFailedMigration_DoesNotStopStartup_AndLeavesDataJsonAsItWas()
     {
         File.WriteAllText(Path.Combine(_skills.Root, ".migration.json"), "{ not json");
-        var data = JsonSerializer.Deserialize(
-            $$"""
-            {
-              "skills": [ { "id": "{{ToneId}}", "name": "Tone", "content": "Be kind." } ],
-              "agents": [ { "name": "Old", "skillIds": [ "{{ToneId}}" ] } ]
-            }
-            """,
-            AppDataJsonContext.Default.AppData)!;
+        var data = LegacyData();
 
         var store = new DataStore(data, _skills.Root);
 
-        var agent = Assert.Single(store.Data.Agents);
-        Assert.True(agent.NeedsSkillNameMigration);
+        Assert.Empty(store.SkillLibrary.List());
+        Assert.Equal(6, store.Data.LegacySkills.Count);
         var saved = JsonSerializer.Serialize(store.Data, AppDataJsonContext.Default.AppData);
-        Assert.DoesNotContain("\"skillNames\"", saved);
         Assert.Contains(ToneId.ToString(), saved);
     }
 

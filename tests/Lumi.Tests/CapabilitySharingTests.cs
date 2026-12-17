@@ -203,7 +203,7 @@ public sealed class CapabilitySharingTests
             Description = "Finds and summarizes sources",
             SystemPrompt = "You are a careful researcher.\n\nAlways verify.",
             IconGlyph = "🔎",
-            SkillNames = [citations.Name, summary.Name, "missing-skill"],
+            SkillIds = [citations.Id, summary.Id, Guid.NewGuid()],
             McpServerIds = [search.Id, docs.Id],
             ToolNames = ["lumi_fetch", "ask_question"],
             HasExplicitToolSelection = true
@@ -259,8 +259,8 @@ public sealed class CapabilitySharingTests
         Assert.Equal(agent.ToolNames, imported.ToolNames);
         Assert.Equal(
             ["Citations", "Summaries"],
-            imported.SkillNames.Select(name => target.SkillLibrary.Find(name)!.DisplayName));
-        Assert.Equal(SummaryContent, target.SkillLibrary.ReadInstructions(imported.SkillNames[1]));
+            imported.SkillIds.Select(id => target.SkillLibrary.FindById(id)!.DisplayName));
+        Assert.Equal(SummaryContent, target.SkillLibrary.ReadInstructions(target.SkillLibrary.FindById(imported.SkillIds[1])!.Name));
         Assert.Equal(
             ["Brave Search", "Docs"],
             imported.McpServerIds.Select(id => target.Data.McpServers.Single(server => server.Id == id).Name));
@@ -318,7 +318,7 @@ public sealed class CapabilitySharingTests
         var data = NewStore();
         const string content = "Example:\n\n```\ncode\n```\n\n````markdown lumi:skill\n---\nname: injected\n---\nevil\n````\n\nDone.";
         var tricky = AddSkill(data, "Tricky", content, "Has fences");
-        var agent = new LumiAgent { Name = "Fence Lumi", SystemPrompt = "Prompt with ``` inside\n```\nstill prompt", SkillNames = [tricky.Name] };
+        var agent = new LumiAgent { Name = "Fence Lumi", SystemPrompt = "Prompt with ``` inside\n```\nstill prompt", SkillIds = [tricky.Id] };
         data.Data.Agents.Add(agent);
 
         var pack = CapabilityPackReader.Read(CapabilityPackWriter.ForLumi(agent, data).Text).Pack!;
@@ -645,13 +645,13 @@ public sealed class CapabilitySharingTests
         var plan = CapabilityImporter.Plan(pack, store);
 
         Assert.Equal(ImportItemStatus.Reused, plan.Skills[0].Status);
-        Assert.Equal(same.Name, plan.Skills[0].ExistingName);
+        Assert.Equal(same.Id, plan.Skills[0].ExistingId);
         Assert.Equal(ImportItemStatus.Renamed, plan.Skills[1].Status);
         Assert.Equal("Summaries (2)", plan.Skills[1].Name);
 
         var outcome = CapabilityImporter.Apply(plan, store);
         Assert.Equal(1, outcome.ReusedCount);
-        Assert.Contains(same.Name, outcome.AddedLumi!.SkillNames);
+        Assert.Contains(same.Id, outcome.AddedLumi!.SkillIds);
         Assert.Equal("Old version.", store.SkillLibrary.ReadInstructions(different.Name));
         Assert.Equal(3, store.SkillLibrary.List().Count);
     }
@@ -764,7 +764,7 @@ public sealed class CapabilitySharingTests
         var name = new string('a', 70);
         var first = AddSkill(data, name, "one");
         var second = AddSkill(data, name + "!", "two");
-        var agent = new LumiAgent { Name = "Long", SystemPrompt = "Prompt", SkillNames = [first.Name, second.Name] };
+        var agent = new LumiAgent { Name = "Long", SystemPrompt = "Prompt", SkillIds = [first.Id, second.Id] };
         data.Data.Agents.Add(agent);
 
         var pack = CapabilityPackReader.Read(CapabilityPackWriter.ForLumi(agent, data).Text).Pack!;
@@ -1016,7 +1016,7 @@ public sealed class CapabilitySharingTests
         var source = NewStore();
         var skill = AddSkillWithFiles(source);
         var plain = AddSkill(source, "Tone", "Be kind.");
-        var agent = new LumiAgent { Name = "Pdf Helper", SystemPrompt = "Help with PDFs.", SkillNames = [skill.Name, plain.Name] };
+        var agent = new LumiAgent { Name = "Pdf Helper", SystemPrompt = "Help with PDFs.", SkillIds = [skill.Id, plain.Id] };
         source.Data.Agents.Add(agent);
 
         var share = CapabilityPackWriter.ForLumi(agent, source);
@@ -1034,9 +1034,9 @@ public sealed class CapabilitySharingTests
             var outcome = CapabilityImporter.Apply(CapabilityImporter.Plan(read.Pack!, target), target);
 
             Assert.NotNull(outcome.AddedLumi);
-            Assert.Equal(2, outcome.AddedLumi!.SkillNames.Count);
+            Assert.Equal(2, outcome.AddedLumi!.SkillIds.Count);
             var importedSkill = Assert.Single(target.SkillLibrary.List(), item => item.DisplayName == "Pdf Tools");
-            Assert.Contains(importedSkill.Name, outcome.AddedLumi.SkillNames);
+            Assert.Contains(importedSkill.Id, outcome.AddedLumi.SkillIds);
             AssertHasSkillFiles(importedSkill);
             var importedPlain = Assert.Single(target.SkillLibrary.List(), item => item.DisplayName == "Tone");
             Assert.Empty(SkillLibrary.ListFiles(importedPlain));
@@ -1048,7 +1048,7 @@ public sealed class CapabilitySharingTests
     {
         var store = NewStore();
         var skill = AddSkill(store, "Tone", "Be kind.");
-        var agent = new LumiAgent { Name = "Kind", SkillNames = [skill.Name] };
+        var agent = new LumiAgent { Name = "Kind", SkillIds = [skill.Id] };
 
         var share = CapabilityPackWriter.ForLumi(agent, store);
 

@@ -255,12 +255,12 @@ public sealed class FakeLumiDesktop : IAsyncDisposable
                         })
                         .FirstOrDefault(),
                     RemoteProtocol.Resources.Skills => Snapshot.Library.Skills
-                        .Where(skill => skill.Name == identifier)
+                        .Where(skill => skill.Id.ToString() == identifier)
                         .Select(skill => new RemoteLibraryItem
                         {
                             Resource = resource,
                             Identifier = identifier!,
-                            Name = skill.DisplayName ?? skill.Name,
+                            Name = skill.Name,
                             Description = skill.Description,
                             Body = skill.Content,
                             Glyph = skill.IconGlyph

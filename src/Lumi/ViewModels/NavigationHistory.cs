@@ -26,8 +26,7 @@ internal sealed record ManagementNavigationState(
     bool IsEditing,
     string? ExternalItemKey = null,
     string? CategoryFilter = null,
-    string? BriefKey = null,
-    string? ItemName = null) : NavigationState(PageIndex);
+    string? BriefKey = null) : NavigationState(PageIndex);
 
 internal sealed record DiscoverNavigationState(
     DiscoverFilter Filter,

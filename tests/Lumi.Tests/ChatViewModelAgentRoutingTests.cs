@@ -1119,9 +1119,9 @@ public sealed class ChatViewModelAgentRoutingTests
     [Fact]
     public void LumiAgentSkills_AreNativePreloadsForDelegationButNotDuplicatedForActivePersona()
     {
-        var agent = new LumiAgent { Name = "Coding Lumi", SkillNames = ["code-helper"] };
+        var agent = new LumiAgent { Name = "Coding Lumi" };
         using var harness = CreateHarness(new AppData { Agents = [agent] });
-        harness.Store.AddSkill("Code Helper", "Instructions");
+        agent.SkillIds.Add(harness.Store.AddSkill("Code Helper", "Instructions").Id);
 
         var delegated = Assert.Single(InvokeBuildCustomAgents(harness.ViewModel));
         Assert.Equal(["code-helper"], delegated.Skills);
@@ -1139,12 +1139,12 @@ public sealed class ChatViewModelAgentRoutingTests
         {
             Name = "Focused agent",
             SystemPrompt = "AUTHORED_PERSONA_INSTRUCTIONS",
-            SkillNames = ["shared-helper"],
             ToolNames = ["lumi_fetch"]
         };
         var data = new AppData { Agents = [agent] };
         using var harness = CreateHarness(data);
         var skill = harness.Store.AddSkill("Shared helper", skillBody);
+        agent.SkillIds.Add(skill.Id);
         var agents = InvokeBuildCustomAgents(harness.ViewModel, activeAgentName: agent.Name);
         var prompt = SystemPromptBuilder.Build(
             data.Settings, agent, project: null, allSkills: harness.Store.SkillLibrary.List().ToList(),

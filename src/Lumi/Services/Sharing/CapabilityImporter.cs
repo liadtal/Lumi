@@ -25,14 +25,14 @@ public enum ImportRisk
 }
 
 /// <param name="Name">The display name the skill is added (or found) under.</param>
-/// <param name="ExistingName">The library skill (its folder name) a <see cref="ImportItemStatus.Reused"/> skill links to.</param>
+/// <param name="ExistingId">The library skill a <see cref="ImportItemStatus.Reused"/> skill links to.</param>
 public sealed record PlannedSkill(
     SharedSkill Source,
     string Name,
     string Description,
     string Content,
     ImportItemStatus Status,
-    string? ExistingName)
+    Guid? ExistingId)
 {
     /// <summary>The files that come with the skill besides <c>SKILL.md</c>.</summary>
     public IReadOnlyList<SkillBundleFile> Files => Source.Files;
@@ -100,13 +100,7 @@ public sealed class ImportOutcome
 
     /// <summary>The item the recipient most likely wants to open next (the Lumi, else the first skill or server).</summary>
     public SharedCapabilityKind PrimaryKind { get; set; }
-
-    /// <summary>The Lumi or MCP server to open; skills are opened by <see cref="PrimarySkillName"/>.</summary>
     public Guid? PrimaryId { get; set; }
-
-    /// <summary>The library name (folder) of the skill to open when <see cref="PrimaryKind"/> is a skill.</summary>
-    public string? PrimarySkillName { get; set; }
-
     public string PrimaryName { get; set; } = "";
 }
 
@@ -155,7 +149,7 @@ public static class CapabilityImporter
                     && SkillLibrary.ListFiles(skill).Count == 0);
             if (existing is not null)
             {
-                skills.Add(new PlannedSkill(source, existing.DisplayName, description, content, ImportItemStatus.Reused, existing.Name));
+                skills.Add(new PlannedSkill(source, existing.DisplayName, description, content, ImportItemStatus.Reused, existing.Id));
                 continue;
             }
 
@@ -242,25 +236,25 @@ public static class CapabilityImporter
 
         var data = store.Data;
         var outcome = new ImportOutcome();
-        var skillNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var skillDisplayNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var skillIds = new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
+        var skillNames = new Dictionary<Guid, string>();
         foreach (var planned in plan.Skills)
         {
-            string name;
-            if (planned.Status == ImportItemStatus.Reused && planned.ExistingName is { } existingName)
+            Guid id;
+            if (planned.Status == ImportItemStatus.Reused && planned.ExistingId is { } existingId)
             {
-                name = existingName;
+                id = existingId;
                 outcome.ReusedCount++;
             }
             else
             {
                 var skill = CreateSkill(planned, store.SkillLibrary);
                 outcome.AddedSkills.Add(skill);
-                name = skill.Name;
+                id = skill.Id;
             }
 
-            skillNames.TryAdd(planned.Source.Slug, name);
-            skillDisplayNames[name] = planned.Name;
+            skillIds.TryAdd(planned.Source.Slug, id);
+            skillNames[id] = planned.Name;
         }
 
         var serverIds = new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
@@ -308,10 +302,10 @@ public static class CapabilityImporter
                 Description = plannedLumi.Description,
                 SystemPrompt = plannedLumi.SystemPrompt,
                 IconGlyph = SafeGlyph(source.IconGlyph, "✦"),
-                SkillNames = source.SkillSlugs
-                    .Select(slug => skillNames.GetValueOrDefault(slug))
-                    .OfType<string>()
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                SkillIds = source.SkillSlugs
+                    .Select(slug => skillIds.TryGetValue(slug, out var id) ? id : (Guid?)null)
+                    .OfType<Guid>()
+                    .Distinct()
                     .ToList(),
                 McpServerIds = source.McpServerNames
                     .Select(name => serverIds.TryGetValue(name, out var id) ? id : (Guid?)null)
@@ -336,10 +330,10 @@ public static class CapabilityImporter
         }
         else if (skillNames.Count > 0)
         {
-            var first = skillNames[plan.Skills[0].Source.Slug];
+            var first = skillIds[plan.Skills[0].Source.Slug];
             outcome.PrimaryKind = SharedCapabilityKind.Skill;
-            outcome.PrimarySkillName = first;
-            outcome.PrimaryName = skillDisplayNames[first];
+            outcome.PrimaryId = first;
+            outcome.PrimaryName = skillNames[first];
         }
 
         return outcome;

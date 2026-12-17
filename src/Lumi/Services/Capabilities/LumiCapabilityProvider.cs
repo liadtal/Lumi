@@ -47,6 +47,7 @@ public sealed class LumiCapabilityProvider
                 Description = skill.Description,
                 DisplayDescription = skill.DisplayDescription,
                 SourcePath = skill.FilePath,
+                LumiId = skill.Id,
                 Glyph = skill.IconGlyph,
             });
         }

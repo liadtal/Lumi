@@ -117,4 +117,63 @@ public sealed class SkillLibraryTests : IDisposable
         Assert.Equal("tone-2", library.CreateUniqueName("Tone"));
         Assert.False(library.Delete("tone-2"));
     }
+
+    [Fact]
+    public void AFolderWithoutAnId_GetsOneFromItsFolderName_KeptOnTheNextSave()
+    {
+        WriteSkillFile("pdf-tools", "---\nname: pdf-tools\ndescription: PDFs\n---\n\nBody.");
+
+        var found = Library.Find("pdf-tools")!;
+        Assert.False(found.HasStoredId);
+        Assert.Equal(SkillLibrary.DeriveId("pdf-tools"), found.Id);
+        Assert.Equal(found.Id, new SkillLibrary(_temp.Root).Find("pdf-tools")!.Id);
+
+        var saved = Library.Save("pdf-tools", SkillDraft.From(found, "New body."));
+
+        Assert.True(saved.HasStoredId);
+        Assert.Equal(found.Id, saved.Id);
+        var reread = new SkillLibrary(_temp.Root).Find("pdf-tools")!;
+        Assert.True(reread.HasStoredId);
+        Assert.Equal(found.Id, reread.Id);
+    }
+
+    [Fact]
+    public void ACopiedFolder_KeepsTheOriginalsId_ForTheFirstFolder_AndTheCopyGetsItsOwn()
+    {
+        var library = Library;
+        var original = library.Create(new SkillDraft("Notes", "", "Body."));
+        Directory.CreateDirectory(Path.Combine(_temp.Root, "notes-copy"));
+        File.Copy(original.FilePath, Path.Combine(_temp.Root, "notes-copy", SkillLibrary.SkillFileName));
+        File.WriteAllText(Path.Combine(_temp.Root, "notes-copy", SkillLibrary.SkillFileName),
+            File.ReadAllText(Path.Combine(_temp.Root, "notes-copy", SkillLibrary.SkillFileName)).Replace("name: \"notes\"", "name: \"notes-copy\""));
+
+        var fresh = new SkillLibrary(_temp.Root);
+        var kept = fresh.Find("notes")!;
+        var copy = fresh.Find("notes-copy")!;
+
+        Assert.Equal(original.Id, kept.Id);
+        Assert.False(kept.HasDuplicateId);
+        Assert.True(copy.HasDuplicateId);
+        Assert.Equal(SkillLibrary.DeriveId("notes-copy"), copy.Id);
+        Assert.Equal("notes", fresh.FindById(original.Id)!.Name);
+
+        var savedCopy = fresh.Save("notes-copy", SkillDraft.From(copy, "Copy body."));
+        Assert.Equal(copy.Id, savedCopy.Id);
+        Assert.False(new SkillLibrary(_temp.Root).Find("notes-copy")!.HasDuplicateId);
+    }
+
+    [Fact]
+    public void Create_KeepsARequestedId_UnlessAnotherSkillHasIt()
+    {
+        var library = Library;
+        var requested = Guid.NewGuid();
+
+        var first = library.Create(new SkillDraft("First", "", "", Id: requested));
+        var second = library.Create(new SkillDraft("Second", "", "", Id: requested));
+
+        Assert.Equal(requested, first.Id);
+        Assert.NotEqual(requested, second.Id);
+        Assert.NotEqual(Guid.Empty, second.Id);
+        Assert.True(second.HasStoredId);
+    }
 }

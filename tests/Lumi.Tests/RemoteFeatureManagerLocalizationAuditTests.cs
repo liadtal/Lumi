@@ -148,9 +148,11 @@ public sealed class RemoteFeatureManagerLocalizationAuditTests : IDisposable
         var manager = new LumiFeatureManager(store, localizeOutput: true);
 
         var created = manager.ManageSkills("create", name: name, description: description, content: content);
-        var skillName = Assert.Single(store.SkillLibrary.List()).Name;
+        var createdSkill = Assert.Single(store.SkillLibrary.List());
+        var id = createdSkill.Id;
+        var skillName = createdSkill.Name;
         var updated = manager.ManageSkills(
-            "update", identifier: skillName, description: updatedDescription);
+            "update", identifier: id.ToString(), description: updatedDescription);
 
         Assert.StartsWith("הכישור נוצר.\n", created.Message);
         Assert.StartsWith("הכישור עודכן.\n", updated.Message);
@@ -163,15 +165,16 @@ public sealed class RemoteFeatureManagerLocalizationAuditTests : IDisposable
         {
             Assert.True(result.DataChanged);
             Assert.True(result.SyncSkillFiles);
-            Assert.Equal(skillName, Assert.Single(result.SkillNames!));
+            Assert.Equal(id, Assert.Single(result.SkillIds!));
             Assert.Equal(bytes, result.SkillContentBytes);
             Assert.Equal(hash, result.SkillContentHash);
             Assert.Contains($"אומתה שמירת {bytes} בתים (sha256:{hash}).", result.Message);
-            Assert.Contains(skillName, result.Message);
+            Assert.Contains(id.ToString(), result.Message);
             Assert.Contains(name, result.Message);
         }
 
         var skill = store.SkillLibrary.Find(skillName)!;
+        Assert.Equal(id, skill.Id);
         Assert.Equal(name, skill.DisplayName);
         Assert.Equal(content, store.SkillLibrary.ReadInstructions(skillName));
         Assert.Equal(updatedDescription, skill.Description);
@@ -184,7 +187,7 @@ public sealed class RemoteFeatureManagerLocalizationAuditTests : IDisposable
         var listed = manager.ManageSkills("list");
         Assert.False(listed.DataChanged);
         Assert.StartsWith("כישורים:\n", listed.Message);
-        Assert.Equal(skillName, Assert.Single(listed.SkillNames!));
+        Assert.Equal(id, Assert.Single(listed.SkillIds!));
     }
 
     [Fact]
@@ -218,13 +221,13 @@ public sealed class RemoteFeatureManagerLocalizationAuditTests : IDisposable
 
         var rejected = manager.ManageSkills(
             updating ? "update" : "create",
-            identifier: skill?.Name,
+            identifier: skill?.Id.ToString(),
             name: updating ? null : "Empty skill",
             content: " \n ");
 
         Assert.False(rejected.DataChanged);
         Assert.False(rejected.SyncSkillFiles);
-        Assert.Null(rejected.SkillNames);
+        Assert.Null(rejected.SkillIds);
         Assert.Null(rejected.SkillContentBytes);
         Assert.Null(rejected.SkillContentHash);
         Assert.Equal(expectedMessage, rejected.Message);

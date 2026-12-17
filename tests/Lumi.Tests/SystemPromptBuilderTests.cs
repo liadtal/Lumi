@@ -67,7 +67,7 @@ public sealed class SystemPromptBuilderTests : IDisposable
         var lazy = AddSkill("Lazy", "LAZY_SKILL_BODY", "LAZY_SKILL_DESCRIPTION");
         var prompt = SystemPromptBuilder.Build(
             new UserSettings { Language = "en" },
-            new LumiAgent { Name = "Agent", SkillNames = [agentSkill.Name] },
+            new LumiAgent { Name = "Agent", SkillIds = [agentSkill.Id] },
             project: null,
             allSkills: [selected, agentSkill, lazy],
             activeSkills: [selected],
@@ -106,7 +106,7 @@ public sealed class SystemPromptBuilderTests : IDisposable
         var shared = AddSkill("Shared", "SHARED_SKILL_BODY");
         var linked = AddSkill("Linked", "LINKED_SKILL_BODY");
         var selected = AddSkill("Selected", "SELECTED_SKILL_BODY");
-        var agent = new LumiAgent { Name = "Agent", SkillNames = [shared.Name, linked.Name, shared.Name] };
+        var agent = new LumiAgent { Name = "Agent", SkillIds = [shared.Id, linked.Id, shared.Id] };
 
         var prompt = SystemPromptBuilder.Build(
             new UserSettings { Language = "en" }, agent, project: null,

@@ -638,12 +638,13 @@ discovered during session startup, even if the composer's list is still loading.
 scripts, templates or reference files it uses. The folder is the skill. Edit `SKILL.md` in any editor or
 drop files beside it, and the next chat uses them; edits made in Lumi reach open chats right away. The
 skill editor's **Files** section lists the folder's files, opens the folder and adds files, and if
-`SKILL.md` changed on disk while you were editing, saving offers **Reload** or **Overwrite**. Renaming a
-skill changes only its display name, so the Lumis and chats that use it keep working. A skill whose
-`SKILL.md` can't be read is flagged with the reason, and a deleted skill stays in `skills\.deleted` for
-30 days. Any skill, including one from a plugin or your GitHub Copilot folder, can be linked to a Lumi; a
-linked skill whose folder is gone shows as **Not found** until it's restored. The first time this version
-starts, it moves your existing skills into folders and keeps every Lumi's and chat's choices, after
+`SKILL.md` changed on disk while you were editing, saving offers **Reload** or **Overwrite**. Each skill
+keeps its own ID in `SKILL.md` (`metadata.lumi-id`), and renaming a skill changes only its display name,
+so the Lumis and chats that use it keep working. A copy of a skill folder made outside Lumi is flagged
+until you save it, which gives it an ID of its own. A skill whose `SKILL.md` can't be read is flagged
+with the reason, and a deleted skill stays in `skills\.deleted` for 30 days; restoring its folder
+brings it back to the Lumis and chats that used it. The first time this version starts, it moves your existing
+skills into folders with the same IDs, so every Lumi's and chat's choices stay as they were, after
 saving a copy of the previous data as `data.json.pre-skill-folders.bak`.
 
 The runtime describes skills to the model only up to a character budget and lists the rest by name alone,

@@ -79,9 +79,9 @@ public static class CapabilityPackWriter
         var findings = new List<ShareFinding>();
         var usedSlugs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var skills = new List<SharedSkill>();
-        foreach (var skillName in agent.SkillNames.Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (var id in agent.SkillIds.Distinct())
         {
-            if (store.SkillLibrary.Find(skillName) is not { } skill)
+            if (store.SkillLibrary.FindById(id) is not { State: SkillState.Ok } skill)
                 continue;
 
             var slug = SkillSlug(skill.Name);

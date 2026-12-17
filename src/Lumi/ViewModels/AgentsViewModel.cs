@@ -20,7 +20,6 @@ namespace Lumi.ViewModels;
 public partial class AgentsViewModel : ObservableObject, IDisposable
 {
     private readonly DataStore _dataStore;
-    private IReadOnlyList<CapabilityDescriptor> _externalSkills = [];
     private int _skillRefreshPending;
 
     public event Action? AgentsChanged;
@@ -37,8 +36,8 @@ public partial class AgentsViewModel : ObservableObject, IDisposable
     /// <summary>Raised by "Start chat"; the shell opens a new chat with this Lumi.</summary>
     public event Action<LumiAgent>? ChatRequested;
 
-    /// <summary>Raised with a skill's name when a skill of the open Lumi is opened; the shell switches to the Skills page.</summary>
-    public event Action<string>? OpenSkillRequested;
+    /// <summary>Raised when a skill of the open Lumi is opened; the shell switches to the Skills page.</summary>
+    public event Action<Guid>? OpenSkillRequested;
 
     /// <summary>Raised when an MCP server of the open Lumi is opened; the shell switches to the MCP page.</summary>
     public event Action<Guid>? OpenMcpServerRequested;
@@ -103,52 +102,34 @@ public partial class AgentsViewModel : ObservableObject, IDisposable
 
     public void Dispose() => _dataStore.SkillLibrary.Changed -= OnSkillLibraryChanged;
 
-    // The library raises Changed on the writer's thread; coalesce bursts into one UI-thread refresh.
+    // Skills live on disk and can change outside this page. The library raises Changed on the
+    // writer's thread; coalesce bursts into one UI-thread rebuild that keeps the editor's picks.
     private void OnSkillLibraryChanged()
     {
-        if (Interlocked.Exchange(ref _skillRefreshPending, 1) == 0)
-            Dispatcher.UIThread.Post(() =>
+        if (Interlocked.Exchange(ref _skillRefreshPending, 1) != 0)
+            return;
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            Interlocked.Exchange(ref _skillRefreshPending, 0);
+            var chosen = AvailableSkills.Where(static s => s.IsSelected).Select(static s => s.SkillId).ToHashSet();
+            var wasSyncing = _syncingEditor;
+            _syncingEditor = true;
+            try
             {
-                Interlocked.Exchange(ref _skillRefreshPending, 0);
-                RefreshSkillChoices();
-            });
+                RefreshAvailableSkills(null);
+                foreach (var skill in AvailableSkills)
+                    skill.IsSelected = chosen.Contains(skill.SkillId);
+            }
+            finally
+            {
+                _syncingEditor = wasSyncing;
+            }
+
+            UpdateDirtyState();
+            NotifySelectionCounts();
+        });
     }
-
-    /// <summary>
-    /// Copilot and plugin skills an agent can carry next to the library's own. Rebuilds the skill
-    /// choices only when the set of names changed, keeping the open editor's picks.
-    /// </summary>
-    public void UpdateExternalSkills(CapabilitySnapshot snapshot)
-    {
-        var external = snapshot.Skills.Where(static skill => !skill.Origin.IsLumi).ToList();
-        var changed = external.Count != _externalSkills.Count
-            || external.Zip(_externalSkills).Any(static pair => !string.Equals(pair.First.Name, pair.Second.Name, StringComparison.OrdinalIgnoreCase)
-                || !string.Equals(pair.First.Label, pair.Second.Label, StringComparison.Ordinal));
-        _externalSkills = external;
-        if (changed)
-            RefreshSkillChoices();
-    }
-
-    private void RefreshSkillChoices()
-    {
-        var wasSyncing = _syncingEditor;
-        _syncingEditor = true;
-        try
-        {
-            RebuildSkillToggles(SelectedSkillNames());
-        }
-        finally
-        {
-            _syncingEditor = wasSyncing;
-        }
-
-        UpdateDirtyState();
-        NotifySelectionCounts();
-        OnPropertyChanged(nameof(HasAvailableSkills));
-    }
-
-    private List<string> SelectedSkillNames()
-        => AvailableSkills.Where(static s => s.IsSelected).Select(static s => s.SkillName).ToList();
 
     /// <summary>Lumis (Copilot agents) from plugins and the GitHub Copilot folder: listed, usable, read-only.</summary>
     public ExternalCapabilitiesViewModel External { get; } = new(CapabilityKind.Agent);
@@ -319,7 +300,7 @@ public partial class AgentsViewModel : ObservableObject, IDisposable
          // as it was, and keeps edits in progress, including skill, server and tool choices.
          var open = SelectedAgent;
          var hasUnsavedEdits = IsEditing && CaptureEditor() != _editorBaseline;
-         var chosenSkills = SelectedSkillNames();
+         var chosenSkills = AvailableSkills.Where(static s => s.IsSelected).Select(static s => s.SkillId).ToHashSet();
          var chosenServers = AvailableMcpServers.Where(static s => s.IsSelected).Select(static s => s.McpServerId).ToHashSet();
          var chosenTools = AvailableTools.Where(static t => t.IsSelected).Select(static t => t.ToolName).ToHashSet(StringComparer.Ordinal);
          RefreshList();
@@ -348,7 +329,8 @@ public partial class AgentsViewModel : ObservableObject, IDisposable
 
          if (hasUnsavedEdits)
          {
-             RebuildSkillToggles(chosenSkills);
+             foreach (var skill in AvailableSkills)
+                 skill.IsSelected = chosenSkills.Contains(skill.SkillId);
              foreach (var server in AvailableMcpServers)
                  server.IsSelected = chosenServers.Contains(server.McpServerId);
              foreach (var tool in AvailableTools)
@@ -421,58 +403,20 @@ public partial class AgentsViewModel : ObservableObject, IDisposable
         NotifyExternalOverview();
     }
 
-    private void RefreshAvailableSkills(LumiAgent? agent) => RebuildSkillToggles(agent?.SkillNames ?? []);
-
-    /// <summary>
-    /// The library's readable skills by display name, then Copilot and plugin skills, then any chosen
-    /// name that matches neither. Those stay listed and chosen so saving never drops them silently.
-    /// </summary>
-    private void RebuildSkillToggles(IEnumerable<string> selectedNames)
+    private void RefreshAvailableSkills(LumiAgent? agent)
     {
-        var selected = new HashSet<string>(
-            selectedNames.Where(static name => !string.IsNullOrWhiteSpace(name)),
-            StringComparer.OrdinalIgnoreCase);
-        var listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var toggle in AvailableSkills)
-            toggle.PropertyChanged -= OnToggleChanged;
         AvailableSkills.Clear();
-
-        var library = _dataStore.SkillLibrary.List()
-            .Where(static skill => skill.State == SkillState.Ok)
-            .OrderBy(static skill => skill.DisplayName, StringComparer.CurrentCultureIgnoreCase);
-        foreach (var skill in library)
+        foreach (var skill in _dataStore.SkillLibrary.List()
+                     .Where(static s => s.State == SkillState.Ok)
+                     .OrderBy(static s => s.DisplayName, StringComparer.CurrentCultureIgnoreCase))
         {
-            if (listed.Add(skill.Name))
-                AddSkillToggle(new SkillToggle(skill.Name, skill.DisplayName, skill.IconGlyph, skill.DisplayDescription,
-                    selected.Contains(skill.Name)));
-        }
-
-        var external = _externalSkills
-            .Where(skill => (skill.IsUserInvocable && skill.IsEnabled) || selected.Contains(skill.Name))
-            .OrderBy(static skill => skill.Label, StringComparer.CurrentCultureIgnoreCase);
-        foreach (var skill in external)
-        {
-            if (listed.Add(skill.Name))
-                AddSkillToggle(new SkillToggle(skill.Name, skill.Label, skill.Glyph ?? CopilotSdkCapabilityProvider.SkillGlyph,
-                    skill.DisplayDescription ?? skill.Description ?? "", selected.Contains(skill.Name),
-                    SkillToggleKind.External, skill.SourceLabel));
-        }
-
-        foreach (var name in selected.Where(listed.Add).Order(StringComparer.CurrentCultureIgnoreCase))
-        {
-            AddSkillToggle(new SkillToggle(name, name, SkillLibrary.DefaultIcon,
-                string.Format(CultureInfo.CurrentCulture, Loc.Lumis_SkillMissingTooltip, name), isSelected: true,
-                SkillToggleKind.Missing, Loc.Lumis_SkillMissing));
+            var isAssigned = agent?.SkillIds.Contains(skill.Id) == true;
+            var toggle = new SkillToggle(skill.Id, skill.DisplayName, skill.IconGlyph, skill.DisplayDescription, isAssigned);
+            toggle.PropertyChanged += OnToggleChanged;
+            AvailableSkills.Add(toggle);
         }
 
         OnPropertyChanged(nameof(HasAvailableSkills));
-    }
-
-    private void AddSkillToggle(SkillToggle toggle)
-    {
-        toggle.PropertyChanged += OnToggleChanged;
-        AvailableSkills.Add(toggle);
     }
 
     private void RefreshAvailableMcpServers(LumiAgent? agent)
@@ -684,7 +628,7 @@ public partial class AgentsViewModel : ObservableObject, IDisposable
             EditDescription,
             EditSystemPrompt,
             EditIconGlyph,
-            string.Join(',', SelectedSkillNames().Order(StringComparer.OrdinalIgnoreCase)),
+            string.Join(',', AvailableSkills.Where(static s => s.IsSelected).Select(static s => s.SkillId)),
             string.Join(',', AvailableMcpServers.Where(static s => s.IsSelected).Select(static s => s.McpServerId)),
             string.Join(',', AvailableTools.Where(static t => t.IsSelected).Select(static t => t.ToolName)));
 
@@ -818,8 +762,8 @@ public partial class AgentsViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void OpenSkill(SkillToggle? skill)
     {
-        if (skill is { CanOpen: true })
-            OpenSkillRequested?.Invoke(skill.SkillName);
+        if (skill is not null)
+            OpenSkillRequested?.Invoke(skill.SkillId);
     }
 
     [RelayCommand]
@@ -890,7 +834,10 @@ public partial class AgentsViewModel : ObservableObject, IDisposable
     {
         if (string.IsNullOrWhiteSpace(EditName)) return;
 
-        var selectedSkillNames = SelectedSkillNames();
+        var selectedSkillIds = AvailableSkills
+            .Where(s => s.IsSelected)
+            .Select(s => s.SkillId)
+            .ToList();
 
         var selectedMcpServerIds = AvailableMcpServers
             .Where(s => s.IsSelected)
@@ -932,7 +879,7 @@ public partial class AgentsViewModel : ObservableObject, IDisposable
             SelectedAgent.Description = EditDescription.Trim();
             SelectedAgent.SystemPrompt = EditSystemPrompt.Trim();
             SelectedAgent.IconGlyph = EditIconGlyph;
-            SelectedAgent.SkillNames = selectedSkillNames;
+            SelectedAgent.SkillIds = selectedSkillIds;
             SelectedAgent.McpServerIds = selectedMcpServerIds;
             SelectedAgent.ToolNames = selectedToolNames;
             SelectedAgent.HasExplicitToolSelection = !isUnrestricted;
@@ -946,7 +893,7 @@ public partial class AgentsViewModel : ObservableObject, IDisposable
                 Description = EditDescription.Trim(),
                 SystemPrompt = EditSystemPrompt.Trim(),
                 IconGlyph = EditIconGlyph,
-                SkillNames = selectedSkillNames,
+                SkillIds = selectedSkillIds,
                 McpServerIds = selectedMcpServerIds,
                 ToolNames = selectedToolNames,
                 HasExplicitToolSelection = !isUnrestricted
@@ -1043,45 +990,22 @@ public partial class AgentsViewModel : ObservableObject, IDisposable
     }
 }
 
-public enum SkillToggleKind
-{
-    Library,
-    External,
-    Missing,
-}
-
 /// <summary>Tracks a skill's selected state in the agent editor.</summary>
 public partial class SkillToggle : ObservableObject
 {
-    /// <summary>The name stored in <see cref="LumiAgent.SkillNames"/>.</summary>
-    public string SkillName { get; }
-
-    /// <summary>The label shown in the picker.</summary>
+    public Guid SkillId { get; }
     public string Name { get; }
     public string IconGlyph { get; }
     public string Description { get; }
-    public SkillToggleKind Kind { get; }
-
-    /// <summary>Where an external skill comes from, or the "not found" note for a missing one.</summary>
-    public string SourceLabel { get; }
     public bool HasDescription => !string.IsNullOrWhiteSpace(Description);
-    public bool HasSourceLabel => !string.IsNullOrWhiteSpace(SourceLabel);
-    public bool IsExternal => Kind == SkillToggleKind.External;
-    public bool IsMissing => Kind == SkillToggleKind.Missing;
-
-    /// <summary>Only the library's own skills open on the Skills page.</summary>
-    public bool CanOpen => Kind == SkillToggleKind.Library;
     [ObservableProperty] private bool _isSelected;
 
-    public SkillToggle(string skillName, string name, string iconGlyph, string description, bool isSelected,
-        SkillToggleKind kind = SkillToggleKind.Library, string? sourceLabel = null)
+    public SkillToggle(Guid skillId, string name, string iconGlyph, string description, bool isSelected)
     {
-        SkillName = skillName;
+        SkillId = skillId;
         Name = name;
         IconGlyph = iconGlyph;
         Description = description;
-        Kind = kind;
-        SourceLabel = sourceLabel ?? "";
         _isSelected = isSelected;
     }
 }

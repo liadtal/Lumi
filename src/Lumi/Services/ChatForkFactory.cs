@@ -107,7 +107,8 @@ public static class ChatForkFactory
             UpdatedAt = now,
 
             // Setup carried over so the fork is immediately usable in the same context.
-            ActiveSkillNames = [..source.ActiveSkillNames],
+            ActiveSkillIds = [..source.ActiveSkillIds],
+            ActiveExternalSkillNames = [..source.ActiveExternalSkillNames],
             ActiveMcpServerNames = [..source.ActiveMcpServerNames],
             HasExplicitMcpServerSelection = source.HasExplicitMcpServerSelection,
             ApprovalMode = source.ApprovalMode,

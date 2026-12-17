@@ -1047,8 +1047,8 @@ public sealed class RemoteEndToEndTests
         // Back the chip with a real selection, otherwise a pending capability refresh prunes it.
         // Arrange the IDs without save notifications so the chip's CollectionChanged remains the trigger.
         var skill = rig.DataStore.SkillLibrary.List().Single(skill => skill.DisplayName == "Desk skill");
-        rig.Main.ChatVM.ActiveSkillNames.Add(skill.Name);
-        chat.ActiveSkillNames.Add(skill.Name);
+        rig.Main.ChatVM.ActiveSkillIds.Add(skill.Id);
+        chat.ActiveSkillIds.Add(skill.Id);
         rig.Main.ChatVM.ActiveSkillChips.Add(new StrataTheme.Controls.StrataComposerChip(skill.DisplayName));
         await WaitAsync(() => rig.Shell.Chat.SkillChips.Any(c => c.Name == "Desk skill"),
             "the skill attached on the PC to reach the phone");
@@ -3011,7 +3011,7 @@ public sealed class RemoteEndToEndTests
         rig.Shell.Library.EditName = "Renamed long mobile skill";
         await rig.Shell.Library.SaveCommand.ExecuteAsync(null);
 
-        var saved = Assert.IsType<Skill>(rig.DataStore.SkillLibrary.Find(entry.Identifier));
+        var saved = Assert.IsType<Skill>(rig.DataStore.SkillLibrary.FindById(Guid.Parse(entry.Identifier)));
         Assert.Equal("Renamed long mobile skill", saved.DisplayName);
         Assert.EndsWith("FULL-SUFFIX", rig.DataStore.Instructions(saved), StringComparison.Ordinal);
     },

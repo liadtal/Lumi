@@ -13,12 +13,12 @@ Lumi's skill library (`%APPDATA%\Lumi\skills`) becomes a plain folder of skills,
 - **The files are the source of truth.** No skill data lives in a database. Editing `SKILL.md` in any editor works.
 - **The Copilot runtime loads the library** like `~/.copilot/skills`: Lumi adds the folder to the session's skill directories.
   Lumi's own skill provider (`LumiSkillProvider`) is removed.
-- **Skills are identified by name**, the way external skills already are. Lumis and chats link skills by name, so a Lumi can link any
-  skill, including one from `~/.copilot/skills`.
-- **Lumi-only details** (display name, icon, built-in flag) move into the skill's own frontmatter.
+- **Skills keep their GUID id.** Chats, Lumis and the mobile app keep linking skills by id, exactly as before. A library skill stores its
+  id in its own frontmatter. External skills keep no id, as today: chats track them by name, and Lumis link library skills only.
+- **Lumi-only details** (id, display name, icon, built-in flag) move into the skill's own frontmatter.
 
-On first start, a one-time migration turns each existing skill into a folder and moves links from ids to names. It keeps the old data in
-place, so an older Lumi version keeps working.
+On first start, a one-time migration turns each existing skill into a folder that keeps its id, so every chat and Lumi link keeps working
+unchanged. It leaves the old data in place, so an older Lumi version keeps working.
 
 ## 2. Problem
 
@@ -29,7 +29,6 @@ place, so an older Lumi version keeps working.
 | **Make a copy** of a plugin or Copilot-folder skill copies its files into `skills\.files\<id>\` and appends a "Supporting files are in `<absolute path>`" footer. | Import and Make a copy store skills differently. The footer bakes in an absolute path. |
 | **Share**, **Send to** and **Save to folder** write only `SKILL.md`. | Exported skills lose their files. |
 | Library skills reach the runtime through `LumiSkillProvider`, which serves Markdown "without a filesystem identity" and rebuilds the frontmatter from `name` and `description` only. | The runtime never gets a folder for a library skill. Frontmatter keys such as `allowed-tools` are dropped. |
-| Library skills are linked by id (`LumiAgent.SkillIds`, `Chat.ActiveSkillIds`); external skills by name (`Chat.ActiveExternalSkillNames`). | Two parallel systems. A Lumi can't link an external skill. |
 
 ## 3. Goals and non-goals
 
@@ -37,13 +36,16 @@ place, so an older Lumi version keeps working.
 - One storage format for every way a skill enters Lumi: create, import, make a copy, `manage_skills`, and built-in seeding.
 - Skills ship and use supporting files exactly as they do in other tools.
 - Hand edits to `SKILL.md` take effect, with no import step.
-- One mechanism for all skill sources: the runtime loads them, and Lumi refers to them by name.
-- Existing skills, chats and Lumis keep working after the upgrade, and an older Lumi still works after a downgrade.
+- One mechanism for all skill sources: the runtime loads them all from folders.
+- Every library skill keeps a stable id that Lumi links it by, whatever its folder or display name.
+- Existing skills, chats and Lumis keep working after the upgrade without rewriting any link, and an older Lumi still works after a
+  downgrade.
 
 **Non-goals**
 - Moving the files in old "Make a copy" bundles (`skills\.files\<id>\`). Their footers keep working (§5.9).
 - Installing from Git or ClawHub, auto-update, version pinning. Possible follow-ups (§10).
 - Changing how preloaded skills are presented to the model (§5.6, §9).
+- Letting Lumis link external skills. Lumis link library skills only, as today (§10).
 
 ## 4. Background: how the runtime loads folder skills
 
@@ -52,8 +54,8 @@ From the Copilot SDK docs (`docs/features/skills.md`):
 - **Discovery.** `SessionSkillOptions.Directories` lists parent folders. The runtime searches each one recursively for the topmost `SKILL.md`
   on each path. Folders whose names start with `.` are skipped, so `.files`, `.backups` and `.legacy` are ignored. Loose `Name.md` files are
   **not** skills.
-- **Identity.** The frontmatter `name` is the skill's identifier; if it's missing, the folder name is used. A `SKILL.md` without a
-  `---` frontmatter block is skipped.
+- **Identity.** The frontmatter `name` is the runtime's identifier for a skill; if it's missing, the folder name is used. A `SKILL.md`
+  without a `---` frontmatter block is skipped. Lumi maps its own ids to these names (§5.3).
 - **Catalog vs body.** The model always sees each skill's name and description. The body is read only when the skill is activated.
 - **Supporting files.** On activation the model sees `Base directory for this skill: <absolute path>`, then a list of the folder's other
   files, then the instructions (exact format in §5.6). Sandboxed processes get read-only access to skill folders.
@@ -84,7 +86,7 @@ External sources stay read-only in Lumi (Open, Open folder, Make a copy).
 |---|---|---|---|---|
 | **Catalog** | Session setup, `ReloadAsync` | Runtime | `LumiSkillProvider.ListSkillsAsync` from `data.json` | Runtime scans the folder (frontmatter only) |
 | **On demand** | Model invokes the `skill` tool | Runtime | `LumiSkillProvider.ReadSkillAsync` from `data.json` | Runtime reads `SKILL.md` |
-| **Sub-agent Lumis** | Session setup | Runtime | Provider, by runtime name | Runtime, by name from the directories |
+| **Sub-agent Lumis** | Session setup | Runtime | Provider, by runtime name | Runtime, by name from the directories (Lumi maps ids to names) |
 | **Preloaded** | Skills linked to the active Lumi, and library chips in the chat | Lumi, in `SystemPromptBuilder` | `Skill.Content` from `data.json` | `SKILL.md`, read when the system prompt is built |
 
 ## 5. Design
@@ -122,31 +124,45 @@ metadata:
 
 | Key | Meaning | Required |
 |---|---|---|
-| `name` | Identity. Lowercase letters, digits and `-`, at most 64 characters, and the same as the folder name (Agent Skills rules). | Yes |
+| `name` | The runtime's name for the skill. Lowercase letters, digits and `-`, at most 64 characters, and the same as the folder name (Agent Skills rules). | Yes |
 | `description` | Shown to the model in the catalog. | Yes |
 | `metadata.lumi-name` | Display name in Lumi. Defaults to `name`. `CapabilityPackWriter` already writes this key when sharing. | No |
 | `metadata.lumi-icon` | Icon in Lumi. Defaults to ⚡. | No |
 | `metadata.lumi-builtin` | Marks a Lumi built-in (localized description, built-in migrations). | No |
-| `metadata.lumi-id` | The skill's old id, written by the migration. **A record only: Lumi never reads it.** | No |
+| `metadata.lumi-id` | The skill's identity, a GUID. Written by the migration (the skill's `data.json` id) or when the skill is created; derived from the folder name when missing (§5.3). | No |
 
 Other frontmatter keys (`allowed-tools`, `license`, …) are kept untouched by every Lumi write.
 
 ### 5.3 Identity and links
 
-- A skill is identified by its `name`, across all sources, exactly as the runtime identifies it.
-- The name is fixed when the skill is created. Renaming a skill in Lumi changes only `metadata.lumi-name`, so links never need updating
-  (§9, decision 4).
-- New link fields, holding names:
-  - `LumiAgent.SkillNames` replaces `SkillIds`.
-  - `Chat.ActiveSkillNames` replaces both `ActiveSkillIds` and `ActiveExternalSkillNames`.
-- "Not migrated yet" (§5.9) is detected without nullable fields:
-  - A Lumi saved by an older version has no `skillNames` property in `data.json` (detected while deserializing).
-  - A chat saved by an older version has a non-empty `activeSkillIds` or `activeExternalSkillNames` list.
-- The old fields stay in the model under `Legacy*` names and keep their JSON names. A Lumi's old `skillIds` are kept, so a downgrade still
-  works. A chat's old lists are cleared once migrated, so after a downgrade a chat's active chips start empty (messages are unaffected).
-- A Lumi's link whose name no longer resolves (for example, the folder was renamed in Explorer) is shown as **missing** and skipped. It is
-  not deleted, so restoring the folder restores the link. A chat chip that resolves nowhere once discovery finishes is dropped, as today.
-- **Lumis can link any skill.** The Lumi editor's skill picker lists library and external skills.
+- **Every skill has a GUID `Id`.** Links use it exactly as before folders:
+  - `Chat.ActiveSkillIds` (`List<Guid>`) holds a chat's library chips. `Chat.ActiveExternalSkillNames` still holds its external chips,
+    which keep slash-command activation (§9, decision 5).
+  - `LumiAgent.SkillIds` (`List<Guid>`) holds a Lumi's linked library skills.
+  - The mobile protocol's `RemoteSkill.Id`.
+
+  No link field changes, so the migration never touches chats or Lumis (§5.9).
+- **A library skill keeps its id in its frontmatter**, as `metadata.lumi-id`:
+  - The migration writes each skill's existing `data.json` GUID, so every existing chat and Lumi link keeps working.
+  - A new skill (create, Make a copy, `manage_skills`, built-in seeding) gets a fresh random GUID.
+  - An imported skill gets a new GUID. Import never overwrites a library skill: a skill identical to one in the library links to it
+    instead, and any other is added next to it under a unique name.
+- **Renaming** a skill in Lumi changes only `metadata.lumi-name`. The folder name and the id stay, so links never break (§9, decision 4).
+- **A library folder without `lumi-id`** (made by hand, copied in, written by another tool) gets an id derived from its folder name: a
+  name-based GUID in the style of UUIDv5, a SHA-1 hash of a fixed Lumi-library namespace GUID and the lower-cased folder name. The same
+  folder gets the same id on every scan and every machine.
+  - Scanning the library never writes to a skill folder.
+  - Lumi writes the derived id into `SKILL.md` only when it saves that skill anyway (edit, rename, icon change). The value is the same
+    before and after, so links made earlier stay valid.
+- **Two library folders with the same `lumi-id`** (for example, a folder copied by hand): the first by folder name (ordinal,
+  case-insensitive) keeps the id. The other uses its name-derived id, and the Skills page shows a warning on it. Nothing is rewritten
+  automatically; saving that skill writes its derived id, which resolves the clash for good.
+- **External skills** (plugins, the Copilot skills folder, project skills) are never written by Lumi and have no id, as today. Chats track
+  their chips by name (`Chat.ActiveExternalSkillNames`).
+- **The runtime knows skills by folder name.** When building a session, Lumi maps a Lumi's ids to folder names for sub-agents (§5.5),
+  and reads preloaded skills by id (§5.6).
+- A Lumi's link whose id no longer resolves (for example, the folder was deleted) is shown as **missing** and skipped. It is not deleted,
+  so restoring the folder restores the link. A chat chip that resolves nowhere once discovery finishes is dropped, as today.
 - Messages are unchanged: each message already stores the skills it used by name (`ChatMessage.ActiveSkills`, `SkillReference`).
 
 ### 5.4 `SkillLibrary`: the one component that writes library files
@@ -155,12 +171,12 @@ A new service that owns all library file I/O. It holds no persistent state; ever
 
 | Member | Purpose |
 |---|---|
-| `List()` | Scans `skills\*\SKILL.md` and returns one entry per skill: name, display name, description, icon, built-in flag, folder, state (`Ok` or `Invalid`). Reads only the frontmatter. Cached per file, keyed by last-write time and size, so a rescan costs one metadata lookup per skill. |
-| `Find(name)` | One entry from the cache. |
+| `List()` | Scans `skills\*\SKILL.md` and returns one entry per skill: id (§5.3), name, display name, description, icon, built-in flag, folder, state (`Ok` or `Invalid`), and whether its `lumi-id` duplicates another folder's. Reads only the frontmatter and never writes. Cached per file, keyed by last-write time and size, so a rescan costs one metadata lookup per skill. |
+| `Find(name)`, `FindById(id)` | One entry from the cache. |
 | `ReadInstructions(name)` | The body, read from disk on every call. Not cached. |
 | `ReadSkillFile(name)` | The full `SKILL.md`, for the editor and export. |
-| `Create(draft, reservedNames?, sourceFolder?, sourceSkillFile?)` | Picks a unique name (§5.3), builds the folder in a `.staging-*` folder (copying `sourceFolder` when given), then moves it into place. The single entry point for create, import, make a copy, `manage_skills`, built-in seeding and migration. |
-| `Save(name, draft)`, `SaveInstructions(name, body)`, `SaveSkillFile(skill, text)` | Back up the prior text to `skills\.backups` (10 per skill), then write atomically. `Save` patches only the keys Lumi owns, so other frontmatter keys survive. |
+| `Create(draft, reservedNames?, sourceFolder?, sourceSkillFile?)` | Picks a unique name (below) and gives the skill its id (the draft's id when it is free, such as the migration's old id; otherwise a new GUID), builds the folder in a `.staging-*` folder (copying `sourceFolder` when given), then moves it into place. The single entry point for create, import, make a copy, `manage_skills`, built-in seeding and migration. |
+| `Save(name, draft)`, `SaveInstructions(name, body)`, `SaveSkillFile(skill, text)` | Back up the prior text to `skills\.backups` (10 per skill), then write atomically. `Save` patches only the keys Lumi owns, so other frontmatter keys survive. Every save writes the skill's id into `lumi-id` if it was missing (§5.3). |
 | `AddFiles(name, paths)` | Copies files into the skill's folder. |
 | `Delete(name)` | Moves the folder to `skills\.deleted` (kept 30 days). |
 | `TryCollectFolder(folder)` | Validates a folder for import: at most 200 files and 10 MB, no symlinks or junctions, hidden entries skipped. |
@@ -182,8 +198,8 @@ collision that results.
 - **Remove `LumiSkillProvider`** and `ChatViewModel.BuildLumiSkillProvider`. A chat session is also built with discovery off when the
   capability catalog is unresolved; the provider kept library skills available then, so `SessionConfigBuilder.Populate` now enables skills
   and passes the skill folders whenever there are any (folders start nothing, unlike MCP servers). The read-only resume passes none.
-- **Sub-agent Lumis.** `BuildCustomAgents` sets `CustomAgentConfig.Skills` from `LumiAgent.SkillNames` directly. The runtime resolves them
-  from the directories; today Lumi maps ids to provider names first.
+- **Sub-agent Lumis.** `BuildCustomAgents` maps `LumiAgent.SkillIds` to library folder names and sets `CustomAgentConfig.Skills` to
+  them. The runtime resolves the names from the directories; today Lumi maps ids to provider names.
 - **Lumis with tool restrictions.** Today, when the active Lumi's tool list excludes `skill`, Lumi registers no provider and gives
   sub-agents no library skills (`LumiSkillProvider.IsAllowedForAgent`). The same check moves to the call that adds the library root, so that
   behavior is unchanged.
@@ -197,9 +213,8 @@ collision that results.
 
 Preloaded skills stay in the system prompt, as today (§9, decision 2). What changes is where the text comes from and which skills qualify.
 
-- **Source:** `SKILL.md` on disk, looked up by name. Library skills through `SkillLibrary`; external skills through the capability snapshot
-  (`CapabilityContent.TryReadBody` already reads them for the preview).
-- **Which skills:** the active Lumi's `SkillNames` (now including external skills) and library skills among the chat's chips.
+- **Source:** `SKILL.md` on disk, looked up by id through `SkillLibrary`.
+- **Which skills:** the active Lumi's `SkillIds` and the chat's library chips (`ActiveSkillIds`).
   External chips keep today's behavior: they're activated each turn through the slash command, not preloaded (§9, decision 5).
 - **Format:** the runtime's activation format, so the model sees a preloaded skill the same way it sees an activated one:
 
@@ -234,21 +249,22 @@ the library root isn't added (§5.5), `SandboxReadOnlyRoots` adds that skill's o
 
 ### 5.9 Migration
 
-**When:** at startup, in the `DataStore` constructor, like the existing one-time migrations. It runs after chat metadata is loaded and
+Because skills keep their ids (§5.3), the migration only moves skills into folders. Chats, Lumis, the chat database and the mobile
+protocol are not touched.
+
+**When:** at startup, in the `DataStore` constructor, like the existing one-time migrations. It runs before anything reads skills, and
 before built-in seeding.
 
-**It is driven by a record, not a flag.** `skills\.migration.json` maps each old skill id to its new name. It lives in the skills folder, so
-an older Lumi can't drop it the way it would drop an unknown setting from `data.json`. Lumi reads the map only during migration.
+**It is driven by a record, not a flag.** `skills\.migration.json` maps each old skill id to its folder name. It lives in the skills folder,
+so an older Lumi can't drop it the way it would drop an unknown setting from `data.json`. Lumi reads the map only during migration.
 
 ```mermaid
 flowchart TD
     A[Startup] --> B{Skill in data.json<br/>not in .migration.json?}
-    B -->|yes| C[Create its folder,<br/>add id → name to the map]
-    B -->|no| D{Lumi or chat still<br/>using old ids?}
-    C --> D
-    D -->|yes| E[Fill names from old ids<br/>using the map]
-    D -->|no| F[Done]
-    E --> F
+    B -->|yes| C[Create its folder with lumi-id = its old id,<br/>add id → folder name to the map]
+    C --> B
+    B -->|no| D[Move old mirror files<br/>into .legacy]
+    D --> E[Done]
 ```
 
 **Step 0: legacy text migrations.** The built-in text migrations that already existed (platform-specific text, retired helpers, Code Reviewer
@@ -259,58 +275,56 @@ independence) run first, on the `data.json` skills not yet in the map, so every 
 2. Pick a unique name (§5.4).
 3. **Body:** if the old mirror `skills\<SanitizeFileName(Name)>.md` maps to exactly one skill and its text differs from `data.json`, the
    file wins and the `data.json` text is saved to `.backups`. Otherwise the text comes from `data.json`.
-4. Write `skills\<name>\SKILL.md` with `name`, `description`, `lumi-name`, `lumi-icon`, `lumi-builtin` and `lumi-id`.
+4. Write `skills\<name>\SKILL.md` with `name`, `description`, `lumi-name`, `lumi-icon`, `lumi-builtin` (built-ins become folders marked
+   `"true"`) and `lumi-id` (the skill's old GUID).
 5. Set the folder's creation time to the skill's `CreatedAt`, so sorting by date is unchanged.
-6. Add `id → name` to `.migration.json`, written after each skill so an interrupted run resumes.
+6. Add `id → folder name` to `.migration.json`, written after each skill so an interrupted run resumes.
 
 Then move the old mirror files (`skills\*.md`) into `skills\.legacy\`. `SyncSkillFiles` is removed.
 
-**Step 2: links:**
-- Each Lumi saved without `skillNames`: `SkillNames` = the old `SkillIds`, mapped to names. `data.json` is saved.
-- Each chat with a non-empty old list: `ActiveSkillNames` = the old `ActiveSkillIds` mapped to names, plus `ActiveExternalSkillNames`,
-  without duplicates. The old lists are then cleared, and the chat is saved without changing its `UpdatedAt`, so the chat list order doesn't
-  change. Messages are never touched.
-- Ids missing from the map are dropped, as Lumi already does today for deleted skills.
+**Not touched:** the `Skills` list in `data.json`, chats and the chat database, Lumis' `SkillIds`, and `.files\<id>\` bundles. Every link
+already holds the id its skill's folder now carries, so no link needs rewriting. Old "Make a copy" skills keep their absolute-path footer,
+which still points at `.files\<id>\`, so they keep working.
 
-**Not touched:** the `Skills` list in `data.json`, the old id fields, and `.files\<id>\` bundles. Old "Make a copy" skills keep their
-absolute-path footer, which still points at `.files\<id>\`, so they keep working.
+**Failure:** an error (a corrupt `.migration.json`, access denied) is logged and doesn't stop Lumi from starting. The migration runs again
+at the next start.
 
-**Running again is safe:**
-- A skill already in the map is skipped, so deleting a skill in the new version doesn't bring it back.
-- A Lumi or chat whose name list is set is skipped.
+**Running again is safe:** a skill already in the map is skipped, so it isn't duplicated, and deleting a skill in the new version doesn't
+bring it back.
 
 **Downgrade and return:**
-- An older Lumi reads its skills from `data.json`, which still holds every skill as it was at migration time. Its `SyncSkillFiles`
-  rewrites loose `*.md` files and deletes only loose `*.md` files, so the skill folders survive.
+- `data.json` keeps its old `skills` list untouched, and chats and Lumis still hold the same GUIDs, so an older Lumi works exactly as it
+  did before the upgrade. Its `SyncSkillFiles` rewrites only loose top-level `<name>.md` files and never touches the skill folders.
+- What a downgrade loses: skills created, and edits made, in the new version. They live only in the folders.
 - Back on the new version:
-  - Skills created in the older version aren't in the map, so step 1 migrates them.
-  - If the older version saved Lumis without `skillNames`, or gave a chat old-style ids again, step 2 fills the names from the old ids.
-  - Edits made in the older version to skills that were already migrated are not carried over (§7).
-
+  - Skills already in `.migration.json` aren't migrated again, so they aren't duplicated.
+  - Skills created in the older version aren't in the map, so step 1 migrates them then.
+  - Edits made in the older version to skills that were already migrated are **not** picked up: they exist only in `data.json` (§7).
+- Share codes in the new format (`lumi2.`) can't be imported by an older Lumi.
 ## 6. Changes by area
 
 ### 6.1 Phase 1: core
 
 | Area | Files | Change |
 |---|---|---|
-| Model | `Models\Models.cs` | `Skill` is now the runtime-only library record returned by `SkillLibrary.List()`. The old database type becomes `LegacySkill`, kept in `AppData.LegacySkills` (JSON name `skills`) for migration and downgrade. Add `LumiAgent.SkillNames` and `Chat.ActiveSkillNames`; the old id fields become `Legacy*` with their old JSON names. |
+| Model | `Models\Models.cs` | `Skill` is now the runtime-only library record returned by `SkillLibrary.List()`, and keeps its `Guid Id` (from `metadata.lumi-id`, or derived, §5.3). The old database type becomes `LegacySkill`, kept in `AppData.LegacySkills` (JSON name `skills`) for migration and downgrade. `LumiAgent.SkillIds`, `Chat.ActiveSkillIds` and `Chat.ActiveExternalSkillNames` are unchanged. |
 | Library | **new** `Services\SkillLibrary.cs` | §5.4. |
 | Migration | `Services\DataStore.cs` | §5.9. Remove `SyncSkillFiles`, `GetSkillFilePath`, `SkillFileNameConflicts` and `SyncSkillFilesForIds(Async)`. Built-in seeding and text migrations go through `SkillLibrary`. |
-| Session | `ChatViewModel.cs`, `ChatViewModel.Tools.cs` (`BuildCustomAgents`), `Services\SessionConfigBuilder.cs` | Add the library root to the session skill directories (§5.5). Sub-agent `Skills` from names. Reload live sessions on `SkillLibrary.Changed`. `SessionConfigBuilder` loses its skill-provider parameter, and passes skill directories even when external discovery is off. |
+| Session | `ChatViewModel.cs`, `ChatViewModel.Tools.cs` (`BuildCustomAgents`), `Services\SessionConfigBuilder.cs` | Add the library root to the session skill directories (§5.5). Sub-agent `Skills`: the Lumi's ids mapped to folder names. Reload live sessions on `SkillLibrary.Changed`. `SessionConfigBuilder` loses its skill-provider parameter, and passes skill directories even when external discovery is off. |
 | Provider | `Services\LumiSkillProvider.cs`, `ChatViewModel.Tools.cs` (`BuildLumiSkillProvider`) | Delete. Move `IsAllowedForAgent` to where the library root is added. |
 | Preload | `Services\SystemPromptBuilder.cs` (L626–668) | §5.6. |
 | Sandbox | `ViewModels\ChatViewModel.Sandbox.cs` | §5.7. |
-| Chips and links | `ChatViewModel.Context.cs`, `ChatViewModel.Tools.cs` (`RefreshActiveSkillChipsFromState`, external chip filtering), `ChatViewModel.cs` (`BuildSkillReferences`, `ResolveSkillMarkdown`, chat load/save), `ChatViewModel.Steering.cs`, `ChatViewModel.ChatStateCleanup.cs`, `ChatViewModel.Debug.cs` | One list of names instead of ids plus external names. Library skills resolve through `SkillLibrary`, external ones through the capability snapshot. |
-| Other id users | `ChatHistoryService` (`DescribeActiveSkills`), `ChatForkFactory`, `AppDataSnapshotFactory`, `ChatOrchestrationService`, `Remote\RemoteProjector`, `LumiDebugBridge`, `LumiFeatureManager` (skill delete), `SkillsViewModel` (usage count) | Ids become names. |
-| Remote protocol | `Lumi.Remote.Protocol\RemoteLibraryDtos.cs`, `LumiRemoteServer`, mobile app | A skill's identity on the wire is its `name` (`id` removed, optional `displayName` added). The protocol version is unchanged; an older mobile app still lists skills but can't open one. |
+| Chips and links | `ChatViewModel.Context.cs`, `ChatViewModel.Tools.cs` (`RefreshActiveSkillChipsFromState`, external chip filtering), `ChatViewModel.cs` (`BuildSkillReferences`, `ResolveSkillMarkdown`, chat load/save), `ChatViewModel.Steering.cs`, `ChatViewModel.ChatStateCleanup.cs`, `ChatViewModel.Debug.cs` | Links and chip state are unchanged: library chips by id, external chips by name. Library ids resolve through `SkillLibrary` instead of `AppData.Skills`, external ones through the capability snapshot. |
+| Other id users | `ChatHistoryService` (`DescribeActiveSkills`), `ChatForkFactory`, `AppDataSnapshotFactory`, `ChatOrchestrationService`, `Remote\RemoteProjector`, `LumiDebugBridge`, `LumiFeatureManager` (skill delete), `SkillsViewModel` (usage count) | Unchanged ids. Where they read a skill's details, they resolve the id through `SkillLibrary`. |
+| Remote protocol | `Lumi.Remote.Protocol\RemoteLibraryDtos.cs`, `LumiRemoteServer`, mobile app | Unchanged: `RemoteSkill` keeps its Guid `Id`. `LumiRemoteServer` resolves it through `SkillLibrary`. |
 | Content readers | `SkillsViewModel` (editor), `TranscriptBuilder`, `GlobalSearchService`, `LumiCapabilityProvider`, `LumiDebugBridge`, `LumiRemoteServer`, `CapabilityPackWriter`, `CapabilityImporter`, `MainViewModel` | Replace `skill.Content` with `SkillLibrary.ReadInstructions`. |
 | Make a copy | `Services\Capabilities\ExternalCapabilityCopier.cs` | Copy the source folder as-is into `skills\<name>\`, keeping its `SKILL.md`; add only `lumi-*` metadata. No `.files\<id>`, no footer. |
 | Import | `ViewModels\ImportSheetViewModel.cs`, `Services\Sharing\SkillArchive.cs` (new), `CapabilityPackReader.cs`, `CapabilityImporter.cs` | A folder, a `.zip` or a `lumi2.` code is validated (limits in §5.4 and §6.2; no symlinks, junctions or escaping paths; `.git`, `__MACOSX` and hidden entries skipped), previewed, then created through `SkillLibrary.Create`. Executable or script files raise the existing `ImportRisk.RunsOnThisComputer`, and the preview lists the files. The "Only the instructions are imported" warning is removed. A single `.md`, a `lumi1.` code or a text pack creates a folder holding only `SKILL.md`. |
 | Import UI | `Views\ImportSheetView.axaml(.cs)`, `Resources\Strings\*.json` (11 languages) | "Drop a file or skill folder here", and add "skill folder or .zip" to the accepted formats. Add **Choose folder…**. Replace the companion-files warning with an "Includes N files" fact. |
 | `manage_skills` | `Services\LumiFeatureManager.cs` | Create, update and delete go through `SkillLibrary`. Results include the skill's folder, so the agent can add scripts with its file tools. The `import` action becomes a no-op that reports "skills are read from disk", kept for compatibility. |
-| Skills page | `SkillsViewModel`, `SkillsView` | Lists `SkillLibrary.List()`. Flags `Invalid` skills (with the parse error) and name collisions with external skills. |
-| Lumi editor | Lumi editor view model and view | The skill picker lists library and external skills; selections are stored by name. |
-| Docs | `docs\user-guide.md` (~L697–713) | Skill folders, folder import, editing `SKILL.md` directly, and linking any skill to a Lumi. |
+| Skills page | `SkillsViewModel`, `SkillsView` | Lists `SkillLibrary.List()`. Flags `Invalid` skills (with the parse error), folders whose `lumi-id` duplicates another's (§5.3), and name collisions with external skills. |
+| Lumi editor | Lumi editor view model and view | Unchanged: the skill picker lists library skills, and selections are stored by id in `SkillIds`. |
+| Docs | `docs\user-guide.md` (~L697–713) | Skill folders, folder import, editing `SKILL.md` directly, and ids surviving renames and hand-made copies. |
 
 ### 6.2 Phase 2: experience
 
@@ -324,6 +338,7 @@ absolute-path footer, which still points at `.files\<id>\`, so they keep working
 ### 6.3 Unchanged
 
 - External skill sources and how they're discovered.
+- How chats, Lumis and the mobile app link skills: by GUID id, in the same fields and on the same wire format.
 - Messages and transcripts (they already store skills by name).
 - How preloaded skills appear to the model, apart from the runtime-format header for skills with a folder.
 - The external-chip slash-command activation.
@@ -332,7 +347,9 @@ absolute-path footer, which still points at `.files\<id>\`, so they keep working
 
 | Risk | Mitigation |
 |---|---|
-| **Downgrade.** Edits made in an older version to skills that were already migrated aren't carried back. | `data.json` and the old fields are left intact, so the older version works. Edits made there are the only loss; document it. |
+| **Downgrade.** Skills created, and edits made, in the new version aren't seen by an older version; edits made in an older version to skills that were already migrated aren't picked up on return. | `data.json`'s `skills` list is left intact and links still hold the same GUIDs, so the older version works as before. These edits are the only loss; document it. |
+| **Duplicate `lumi-id`** from a skill folder copied by hand. | The first folder by name keeps the id; the copy uses its name-derived id and shows a warning on the Skills page. Saving the copy writes that id, which ends the clash. Nothing is rewritten automatically. |
+| **A hand-made folder's id depends on its folder name.** Renaming such a folder on disk before Lumi has saved it changes its id, so its links show as missing. | Lumi writes the id into `SKILL.md` on the first save (edit, rename, icon change); after that, its id no longer depends on the folder name. Skills Lumi created or migrated carry their id from the start. |
 | **Name collisions** between a library skill and an external one; the runtime's precedence isn't documented. | New names avoid collisions (§5.4). The Skills page flags existing ones. Verify precedence (§8). |
 | **Catalog text changes slightly.** The provider described a skill as "Display Name: description"; the runtime shows the frontmatter `description` only. | The model still sees the same name and description. Low risk; check during evaluation. |
 | A hand edit breaks the frontmatter. | The runtime skips that skill. The Skills page shows it as `Invalid` with the parse error. |
@@ -346,27 +363,33 @@ absolute-path footer, which still points at `.files\<id>\`, so they keep working
 Add tests to the existing test project, focused on new behavior.
 
 **Migration**
-- A `data.json` skill becomes `skills\<name>\SKILL.md` with the expected frontmatter, and the map records it.
+- A `data.json` skill becomes `skills\<name>\SKILL.md` with the expected frontmatter, its `lumi-id` is its old GUID, and the map records it.
 - A hand-edited mirror wins, and the `data.json` text is backed up.
 - Name clashes get `-2`.
-- Lumi and chat links are mapped from ids to names. A chat's `UpdatedAt` is unchanged.
+- Chat and Lumi links are left as they were and still resolve to the same skills. The chat database isn't written.
+- `data.json`'s `skills` list is unchanged, so an older version still reads it.
 - Running again is a no-op. A skill deleted after migration isn't recreated.
-- Downgrade and return: a new skill in `data.json` is migrated, and dropped name lists are refilled.
+- Downgrade and return: a new skill in `data.json` is migrated, and an already migrated one isn't duplicated.
 
 **SkillLibrary**
-- Create makes a unique name.
+- Create makes a unique name and a new id, and keeps a requested id unless another skill has it.
 - Save keeps unknown frontmatter keys and makes a backup.
+- A folder without `lumi-id` gets the same derived id on every scan, scanning doesn't write to it, and the first save writes that same id
+  into `SKILL.md`.
+- Two folders with the same `lumi-id`: the first by folder name keeps it, the other gets its derived id and is flagged; saving it ends the
+  clash.
+- A folder without an id gets the same derived id on every scan; two folders with one id keep it for the first by folder name only.
 - The frontmatter cache refreshes when last-write time or size changes.
 - Bad frontmatter yields `Invalid`.
 
 **Session**
 - The library root is in `Directories`, except for a Lumi whose tools exclude `skill`.
-- Sub-agent `Skills` holds names.
+- Sub-agent `Skills` holds the folder names of the Lumi's linked ids.
 - A library write triggers `ReloadAsync`.
 
 **SystemPromptBuilder**
 - A preloaded skill gets the base-directory line and the file list, in the format captured from the runtime (§5.6).
-- An external skill linked to a Lumi is preloaded.
+- A library skill linked to a Lumi is preloaded, in the main session and in the Lumi's sub-agent.
 
 **Import and Make a copy**
 - A folder with scripts is copied whole and raises `RunsOnThisComputer`.
@@ -376,9 +399,10 @@ Add tests to the existing test project, focused on new behavior.
 **Manual**
 - Import a skill folder that ships a script, and have a chat run the script with the sandbox on.
 - Edit `SKILL.md` in Notepad, start a new chat, and confirm the edit is used.
-- Rename a skill folder in Explorer and confirm its links show as missing.
+- Rename a skill in Lumi and confirm the Lumis and chats that use it keep it. Copy a skill folder in Explorer and confirm the copy shows the
+  duplicate-id warning until it's saved.
 - Upgrade a copy of a real profile, then open an old chat: its message chips render and its active chips are kept.
-- Downgrade to the previous version and confirm skills still work.
+- Downgrade to the previous version and confirm skills, chat chips and Lumi links still work.
 - Create a library skill with the same name as a `~/.copilot/skills` skill and record which one the runtime uses.
 
 ## 9. Decisions
@@ -387,8 +411,8 @@ Add tests to the existing test project, focused on new behavior.
 |---|---|---|---|
 | 1 | Source of truth: database or disk? | Disk. No skill data in a database; Lumi-only details go in frontmatter. | **Decided** |
 | 2 | Preloaded skills: keep them in the system prompt, or have the model load them with the `skill` tool? | Keep them in the system prompt. On-demand loading risks the model not loading the skill, gives the instructions the lower authority of a tool result, loses the folder path after compaction, and adds a tool call. Worth an A/B eval, not a default change. | **Decided** |
-| 3 | Identity: ids or names? | Names, as the runtime and external chips already use. The old id is written to `metadata.lumi-id` as a record only. | **Decided** |
-| 4 | Does renaming a skill in Lumi change its name (folder and links) or only its display name? | Only the display name (`metadata.lumi-name`). Links never break, and nothing needs rewriting. | **Decided** |
+| 3 | Identity: ids or names? | Keep GUID ids. A library skill stores its id in `metadata.lumi-id` (the migration writes its `data.json` id; a new or imported skill gets a fresh one). A folder without one gets an id derived from its folder name. External skills keep no id, as today. Chats, Lumis and the mobile protocol keep linking by id, so no link is migrated and a downgrade keeps working. Lumi maps ids to folder names for the runtime. | **Decided** |
+| 4 | Does renaming a skill in Lumi change its name (folder and links) or only its display name? | Only the display name (`metadata.lumi-name`). The folder and the id stay, so links never break. | **Decided** |
 | 5 | Should external skill chips be preloaded like library chips? | Not now. Keep the slash command for external chips, so their behavior doesn't change. Revisit after the switch. | **Decided** |
 | 6 | Built-ins: seeded into the user's library (editable), or shipped read-only with the app? | Seed them into the library as ordinary folders marked `lumi-builtin: "true"`, so users can edit them and the built-in migrations still apply. | **Decided** |
 | 7 | Lumi packs and codes for skills with files: text-only, or carry the files? | Carry the whole folder: `.zip` for files and packs, a folder copy for Save to folder and Send to, and a new `lumi2.` code (§6.2). Skills without files keep today's formats. | **Decided** |
@@ -400,7 +424,8 @@ Add tests to the existing test project, focused on new behavior.
 - A `FileSystemWatcher` on the library root, so hand edits refresh the Skills page and live sessions immediately.
 - Static content scan on import (secrets, suspicious commands), shown in the preview.
 - Optional cleanup that moves old `.files\<id>\` bundles into their skill folders.
-- After a few releases, remove the old fields (`Skills`, `SkillIds`, `ActiveSkillIds`, `ActiveExternalSkillNames`) and the migration code.
+- Let Lumis link external skills (plugins, the Copilot skills folder), by name.
+- After a few releases, remove `data.json`'s old `skills` list (`AppData.LegacySkills`) and the migration code.
 
 ## 11. References
 
