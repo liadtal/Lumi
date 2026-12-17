@@ -1768,7 +1768,12 @@ public class Project : INotifyPropertyChanged
     public event PropertyChangedEventHandler? PropertyChanged;
 }
 
-public class Skill
+/// <summary>
+/// A skill as older Lumi versions stored it in <c>data.json</c>. Skills now live in folders
+/// (<see cref="Skill"/>); this list is read once by the folder migration and otherwise kept
+/// as it was, so an older Lumi still finds its skills after a downgrade.
+/// </summary>
+public class LegacySkill
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Name { get; set; } = "";
@@ -1776,9 +1781,48 @@ public class Skill
     public string Content { get; set; } = ""; // Markdown instructions
     public string IconGlyph { get; set; } = "⚡";
     public bool IsBuiltIn { get; set; }
-    [JsonIgnore]
-    public string DisplayDescription => IsBuiltIn ? Loc.GetBuiltInDescription(Name, Description) : Description;
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.Now;
+}
+
+/// <summary>Whether a skill folder can be used.</summary>
+public enum SkillState
+{
+    Ok,
+    /// <summary><c>SKILL.md</c> has no readable front matter or no <c>name</c>; the runtime skips it too.</summary>
+    Invalid
+}
+
+/// <summary>
+/// A skill in Lumi's library: a folder holding <c>SKILL.md</c> and any files it uses. Loaded from
+/// disk by <see cref="Services.SkillLibrary"/>, never persisted. The instructions are not kept here;
+/// read them with <see cref="Services.SkillLibrary.ReadInstructions"/>.
+/// </summary>
+public sealed class Skill
+{
+    /// <summary>
+    /// The identity chats and Lumis link to: <c>metadata.lumi-id</c>, else derived from <see cref="Name"/>
+    /// (<see cref="Services.SkillLibrary.DeriveId"/>). Stays the same when the skill is renamed.
+    /// </summary>
+    public Guid Id { get; init; }
+    /// <summary>True when <see cref="Id"/> is written in <c>SKILL.md</c>, not derived from the name.</summary>
+    public bool HasStoredId { get; init; }
+    /// <summary>True when another folder already uses this folder's <c>lumi-id</c>; this one then uses its derived id.</summary>
+    public bool HasDuplicateId { get; init; }
+    /// <summary>The folder name and front matter <c>name</c>, which the runtime knows the skill by.</summary>
+    public string Name { get; init; } = "";
+    /// <summary>What Lumi shows (<c>metadata.lumi-name</c>), defaulting to <see cref="Name"/>.</summary>
+    public string DisplayName { get; init; } = "";
+    public string Description { get; init; } = "";
+    public string IconGlyph { get; init; } = "⚡";
+    public bool IsBuiltIn { get; init; }
+    public DateTimeOffset CreatedAt { get; init; }
+    /// <summary>The skill's folder.</summary>
+    public string FolderPath { get; init; } = "";
+    public string FilePath => System.IO.Path.Combine(FolderPath, "SKILL.md");
+    public SkillState State { get; init; }
+    /// <summary>Why the skill is <see cref="SkillState.Invalid"/>.</summary>
+    public string? Error { get; init; }
+    public string DisplayDescription => IsBuiltIn ? Loc.GetBuiltInDescription(DisplayName, Description) : Description;
 }
 
 public class LumiAgent
@@ -1792,6 +1836,8 @@ public class LumiAgent
     [JsonIgnore]
     public string DisplayDescription => IsBuiltIn ? Loc.GetBuiltInDescription(Name, Description) : Description;
     public bool IsLearningAgent { get; set; }
+
+    /// <summary>Skills this Lumi preloads: library skills by their id, external skills by the id derived from their name.</summary>
     public List<Guid> SkillIds { get; set; } = [];
     public List<string> ToolNames { get; set; } = [];
     public bool HasExplicitToolSelection { get; set; }
@@ -2791,7 +2837,9 @@ public class AppData
     public List<Chat> Chats { get; set; } = [];
     public List<ChatTag> ChatTags { get; set; } = [];
     public List<Project> Projects { get; set; } = [];
-    public List<Skill> Skills { get; set; } = [];
+    /// <summary>Skills as older versions stored them. Read only by the folder migration; kept for downgrade.</summary>
+    [JsonPropertyName("skills")]
+    public List<LegacySkill> LegacySkills { get; set; } = [];
     public List<LumiAgent> Agents { get; set; } = [];
     public List<McpServer> McpServers { get; set; } = [];
     public List<BackgroundJob> BackgroundJobs { get; set; } = [];

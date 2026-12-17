@@ -295,7 +295,7 @@ internal sealed class LumiDebugBridge : IAsyncDisposable
             {
                 chats = _dataStore.Data.Chats.Count,
                 projects = _dataStore.Data.Projects.Count,
-                skills = _dataStore.Data.Skills.Count,
+                skills = _dataStore.SkillLibrary.List().Count,
                 lumis = _dataStore.Data.Agents.Count,
                 mcpServers = _dataStore.Data.McpServers.Count,
                 memories = _dataStore.Data.Memories.Count,
@@ -1097,7 +1097,7 @@ internal sealed class LumiDebugBridge : IAsyncDisposable
         return resource switch
         {
             "projects" or "project" => new { projects = Page(_dataStore.Data.Projects.Where(project => FeatureMatches(project.Name, query) || FeatureMatches(project.Instructions, query) || FeatureMatches(project.WorkingDirectory, query)), offset, limit).Select(ProjectSummary).ToList() },
-            "skills" or "skill" => new { skills = Page(_dataStore.Data.Skills.Where(skill => FeatureMatches(skill.Name, query) || FeatureMatches(skill.Description, query) || FeatureMatches(skill.Content, query)), offset, limit).Select(SkillSummary).ToList() },
+            "skills" or "skill" => new { skills = Page(SearchLibrarySkills(query), offset, limit).Select(SkillSummary).ToList() },
             "lumis" or "agents" or "agent" or "lumi" => new { lumis = Page(_dataStore.Data.Agents.Where(agent => FeatureMatches(agent.Name, query) || FeatureMatches(agent.Description, query) || FeatureMatches(agent.SystemPrompt, query)), offset, limit).Select(AgentSummary).ToList() },
             "mcps" or "mcp" or "mcp_servers" or "mcpservers" => new { mcpServers = Page(_dataStore.Data.McpServers.Where(server => FeatureMatches(server.Name, query) || FeatureMatches(server.Description, query) || FeatureMatches(server.Command, query) || FeatureMatches(server.Url, query)), offset, limit).Select(McpSummary).ToList() },
             "jobs" or "background_jobs" => new { jobs = Page(_dataStore.SnapshotBackgroundJobs().Where(job => FeatureMatches(job.Name, query) || FeatureMatches(job.Description, query) || FeatureMatches(job.Prompt, query)), offset, limit).Select(JobSummary).ToList() },
@@ -1106,7 +1106,7 @@ internal sealed class LumiDebugBridge : IAsyncDisposable
             null or "" => new
             {
                 projects = Page(_dataStore.Data.Projects.Where(project => FeatureMatches(project.Name, query) || FeatureMatches(project.Instructions, query) || FeatureMatches(project.WorkingDirectory, query)), offset, limit).Select(ProjectSummary).ToList(),
-                skills = Page(_dataStore.Data.Skills.Where(skill => FeatureMatches(skill.Name, query) || FeatureMatches(skill.Description, query) || FeatureMatches(skill.Content, query)), offset, limit).Select(SkillSummary).ToList(),
+                skills = Page(SearchLibrarySkills(query), offset, limit).Select(SkillSummary).ToList(),
                 lumis = Page(_dataStore.Data.Agents.Where(agent => FeatureMatches(agent.Name, query) || FeatureMatches(agent.Description, query) || FeatureMatches(agent.SystemPrompt, query)), offset, limit).Select(AgentSummary).ToList(),
                 mcpServers = Page(_dataStore.Data.McpServers.Where(server => FeatureMatches(server.Name, query) || FeatureMatches(server.Description, query) || FeatureMatches(server.Command, query) || FeatureMatches(server.Url, query)), offset, limit).Select(McpSummary).ToList(),
                 jobs = Page(_dataStore.SnapshotBackgroundJobs().Where(job => FeatureMatches(job.Name, query) || FeatureMatches(job.Description, query) || FeatureMatches(job.Prompt, query)), offset, limit).Select(JobSummary).ToList(),
@@ -1373,8 +1373,6 @@ internal sealed class LumiDebugBridge : IAsyncDisposable
 
     private async Task ApplyFeatureChangeAsync(FeatureChangeResult result)
     {
-        if (result.SyncSkillFiles)
-            _dataStore.SyncSkillFiles();
 
         if (result.RenamedMcpOldName is { } oldName && result.RenamedMcpNewName is { } newName)
         {
@@ -1549,20 +1547,29 @@ internal sealed class LumiDebugBridge : IAsyncDisposable
         var identifiers = GetStringArray(args, "skillIdentifiers");
         identifiers.AddRange(GetStringArray(args, "skillNames"));
         var result = new List<Skill>();
+        var skills = _dataStore.SkillLibrary.List().Where(static skill => skill.State == SkillState.Ok).ToList();
         foreach (var identifier in identifiers.Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            Skill? skill = null;
-            if (Guid.TryParse(identifier, out var skillId))
-                skill = _dataStore.Data.Skills.FirstOrDefault(candidate => candidate.Id == skillId);
-
-            skill ??= _dataStore.Data.Skills.FirstOrDefault(candidate =>
-                string.Equals(candidate.Name, identifier, StringComparison.OrdinalIgnoreCase));
-            if (skill is not null)
+            var skill = (Guid.TryParse(identifier, out var skillId)
+                            ? skills.FirstOrDefault(candidate => candidate.Id == skillId)
+                            : null)
+                        ?? skills.FirstOrDefault(candidate =>
+                            string.Equals(candidate.Name, identifier, StringComparison.OrdinalIgnoreCase))
+                        ?? skills.FirstOrDefault(candidate =>
+                            string.Equals(candidate.DisplayName, identifier, StringComparison.OrdinalIgnoreCase));
+            if (skill is not null && !result.Contains(skill))
                 result.Add(skill);
         }
 
         return result;
     }
+
+    private IEnumerable<Skill> SearchLibrarySkills(string? query)
+        => _dataStore.SkillLibrary.List().Where(skill =>
+            FeatureMatches(skill.Name, query)
+            || FeatureMatches(skill.DisplayName, query)
+            || FeatureMatches(skill.Description, query)
+            || (!string.IsNullOrWhiteSpace(query) && Contains(SkillLibrary.ReadInstructions(skill), query)));
 
     private IEnumerable<Chat> SortChats(IEnumerable<Chat> chats, JsonElement args)
     {
@@ -2050,11 +2057,15 @@ internal sealed class LumiDebugBridge : IAsyncDisposable
         {
             id = skill.Id,
             skill.Name,
+            skill.DisplayName,
             skill.Description,
             skill.IconGlyph,
-            contentLength = skill.Content.Length,
+            contentLength = SkillLibrary.ReadInstructions(skill).Length,
             skill.IsBuiltIn,
-            skill.CreatedAt
+            skill.CreatedAt,
+            state = skill.State.ToString(),
+            skill.Error,
+            skill.FolderPath
         };
 
     private static object AgentSummary(LumiAgent agent)

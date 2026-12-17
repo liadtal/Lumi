@@ -472,10 +472,7 @@ internal static class RemoteProjector
                 ? ChipNames(chatVm.ActiveSkillChips)
                 :
                 [
-                    .. chat.ActiveSkillIds
-                        .Select(skillId => dataStore.Data.Skills.FirstOrDefault(skill => skill.Id == skillId)?.Name)
-                        .Where(static name => !string.IsNullOrWhiteSpace(name))
-                        .Select(static name => name!),
+                    .. SkillDisplayNames(dataStore, chat.ActiveSkillIds),
                     .. chat.ActiveExternalSkillNames
                 ],
             McpNames = isActive ? ChipNames(chatVm.ActiveMcpChips) : [.. chat.ActiveMcpServerNames],
@@ -521,6 +518,20 @@ internal static class RemoteProjector
         }
 
         return names;
+    }
+
+    /// <summary>A chat's library skills by the display names their chips show.</summary>
+    private static List<string> SkillDisplayNames(DataStore dataStore, IReadOnlyList<Guid> skillIds)
+    {
+        if (skillIds.Count == 0)
+            return [];
+
+        var library = dataStore.SkillLibrary;
+        return skillIds
+            .Select(id => library.FindById(id)?.DisplayName)
+            .Where(static name => !string.IsNullOrWhiteSpace(name))
+            .Select(static name => name!)
+            .ToList();
     }
 
     private static List<RemoteChip> BuildChips(IEnumerable<StrataComposerChip> chips) =>
@@ -590,10 +601,10 @@ internal static class RemoteProjector
                 IsCodingProject = GitService.IsGitRepo(project.WorkingDirectory ?? ""),
                 DefaultNewChatsUseWorktree = project.DefaultNewChatsUseWorktree
             }).ToList(),
-            Skills = data.Skills.Select(skill => new RemoteSkill
+            Skills = dataStore.SkillLibrary.List().Where(static skill => skill.State == SkillState.Ok).Select(skill => new RemoteSkill
             {
                 Id = skill.Id,
-                Name = BoundRequired(skill.Name, RemoteProtocol.MobileMetadataTextLimit),
+                Name = BoundRequired(skill.DisplayName, RemoteProtocol.MobileMetadataTextLimit),
                 Description = BoundOptional(skill.DisplayDescription, RemoteProtocol.MobileLibraryPreviewLimit),
                 IconGlyph = BoundRequired(skill.IconGlyph, RemoteProtocol.MobileMetadataTextLimit),
                 IsBuiltIn = skill.IsBuiltIn

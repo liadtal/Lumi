@@ -24,13 +24,22 @@ public enum ImportRisk
     RunsOnThisComputer
 }
 
+/// <param name="Name">The display name the skill is added (or found) under.</param>
+/// <param name="ExistingId">The library skill a <see cref="ImportItemStatus.Reused"/> skill links to.</param>
 public sealed record PlannedSkill(
     SharedSkill Source,
     string Name,
     string Description,
     string Content,
     ImportItemStatus Status,
-    Guid? ExistingId);
+    Guid? ExistingId)
+{
+    /// <summary>The files that come with the skill besides <c>SKILL.md</c>.</summary>
+    public IReadOnlyList<SkillBundleFile> Files => Source.Files;
+
+    /// <summary>True when one of <see cref="Files"/> is a script or program.</summary>
+    public bool HasExecutableFiles => Source.Files.Any(static file => SkillArchive.IsExecutable(file.Path));
+}
 
 public sealed record PlannedMcpServer(
     SharedMcpServer Source,
@@ -60,8 +69,13 @@ public sealed class ImportPlan
     /// <summary>Invisible characters stripped from names, instructions, prompts and commands.</summary>
     public int HiddenCharactersRemoved { get; init; }
 
+    /// <summary>
+    /// A new local MCP server or a new skill with scripts or programs could run something here later,
+    /// so either makes the import <see cref="ImportRisk.RunsOnThisComputer"/>. Importing never runs anything.
+    /// </summary>
     public ImportRisk Risk
         => McpServers.Any(static server => server.Status != ImportItemStatus.Reused && !server.Source.IsRemote)
+           || Skills.Any(static skill => skill.Status != ImportItemStatus.Reused && skill.HasExecutableFiles)
             ? ImportRisk.RunsOnThisComputer
             : McpServers.Any(static server => server.Status != ImportItemStatus.Reused)
                 ? ImportRisk.ConnectsToInternet
@@ -117,29 +131,32 @@ public static class CapabilityImporter
         }
 
         var skills = new List<PlannedSkill>();
+        var library = store.SkillLibrary.List();
         var plannedSkillNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var plannedSkillFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var source in pack.Skills)
         {
             var name = SafeName(Clean(source.Name), Clean(PackText.HumanizeName(source.Slug)));
             var description = SafeDescription(Clean(source.Description));
             var content = PackText.NormalizeNewlines(Clean(source.Content)).Trim();
 
-            var existing = data.Skills.FirstOrDefault(skill =>
-                skill.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && PackText.SameText(skill.Content, content));
+            // Only a text-only skill can be recognized as already here; a folder is always added.
+            var existing = source.Files.Count > 0
+                ? null
+                : library.FirstOrDefault(skill =>
+                    skill.State == SkillState.Ok
+                    && skill.DisplayName.Equals(name, StringComparison.OrdinalIgnoreCase)
+                    && PackText.SameText(SkillLibrary.ReadInstructions(skill), content)
+                    && SkillLibrary.ListFiles(skill).Count == 0);
             if (existing is not null)
             {
-                skills.Add(new PlannedSkill(source, existing.Name, description, content, ImportItemStatus.Reused, existing.Id));
+                skills.Add(new PlannedSkill(source, existing.DisplayName, description, content, ImportItemStatus.Reused, existing.Id));
                 continue;
             }
 
             var finalName = UniqueName(name, candidate =>
-                data.Skills.Any(skill => skill.Name.Equals(candidate, StringComparison.OrdinalIgnoreCase))
-                || store.SkillFileNameConflicts(candidate)
-                || plannedSkillNames.Contains(candidate)
-                || plannedSkillFiles.Contains(Path.GetFileName(store.GetSkillFilePath(candidate))));
+                library.Any(skill => skill.DisplayName.Equals(candidate, StringComparison.OrdinalIgnoreCase))
+                || plannedSkillNames.Contains(candidate));
             plannedSkillNames.Add(finalName);
-            plannedSkillFiles.Add(Path.GetFileName(store.GetSkillFilePath(finalName)));
             skills.Add(new PlannedSkill(
                 source,
                 finalName,
@@ -207,9 +224,11 @@ public static class CapabilityImporter
     }
 
     /// <summary>
-    /// Adds what <paramref name="plan"/> describes to the store's data. The caller persists and
-    /// notifies; plan against the current data immediately before applying.
+    /// Adds what <paramref name="plan"/> describes. Skills are written to the skill library at once
+    /// (each as a folder, with its files); the caller persists the rest of the data and notifies.
+    /// Plan against the current data immediately before applying.
     /// </summary>
+    /// <exception cref="IOException">A skill folder could not be written; skills added before it stay.</exception>
     public static ImportOutcome Apply(ImportPlan plan, DataStore store)
     {
         ArgumentNullException.ThrowIfNull(plan);
@@ -229,14 +248,7 @@ public static class CapabilityImporter
             }
             else
             {
-                var skill = new Skill
-                {
-                    Name = planned.Name,
-                    Description = planned.Description,
-                    Content = planned.Content,
-                    IconGlyph = SafeGlyph(planned.Source.IconGlyph, "⚡")
-                };
-                data.Skills.Add(skill);
+                var skill = CreateSkill(planned, store.SkillLibrary);
                 outcome.AddedSkills.Add(skill);
                 id = skill.Id;
             }
@@ -325,6 +337,36 @@ public static class CapabilityImporter
         }
 
         return outcome;
+    }
+
+    /// <summary>
+    /// Writes one planned skill as a library folder. Its files are unpacked into a hidden staging
+    /// folder inside the library first and copied from there by <see cref="SkillLibrary.Create"/>,
+    /// which enforces the import limits again and skips links.
+    /// </summary>
+    private static Skill CreateSkill(PlannedSkill planned, SkillLibrary library)
+    {
+        var source = planned.Source;
+        var draft = new SkillDraft(
+            planned.Name,
+            planned.Description,
+            planned.Content,
+            SafeGlyph(source.IconGlyph, SkillLibrary.DefaultIcon),
+            Name: SkillLibrary.IsValidName(source.Slug) ? source.Slug : null);
+        if (planned.Files.Count == 0)
+            return library.Create(draft);
+
+        Directory.CreateDirectory(library.Root);
+        var staged = SkillArchive.Stage(library.Root, planned.Files);
+        try
+        {
+            // The shared SKILL.md keeps any front matter Lumi doesn't know; Lumi's own keys come from the draft.
+            return library.Create(draft, sourceFolder: staged, sourceSkillFile: source.SkillFile);
+        }
+        finally
+        {
+            SkillArchive.TryDelete(staged);
+        }
     }
 
     private static bool SameDefinition(McpServer existing, bool isRemote, string command, IReadOnlyList<string> args, string url)

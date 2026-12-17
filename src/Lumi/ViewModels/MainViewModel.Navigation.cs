@@ -97,7 +97,7 @@ public partial class MainViewModel
         ManagementNavigationState { ItemId: { } id } management => management.PageIndex switch
         {
             2 => _dataStore.Data.Projects.Any(project => project.Id == id),
-            3 => _dataStore.Data.Skills.Any(skill => skill.Id == id),
+            3 => _dataStore.SkillLibrary.FindById(id) is not null,
             4 => _dataStore.Data.Agents.Any(agent => agent.Id == id),
             MemoriesNavIndex => _dataStore.Data.Memories.Any(memory => memory.Id == id
                 && string.Equals(memory.Status, MemoryStatuses.Active, StringComparison.OrdinalIgnoreCase)),

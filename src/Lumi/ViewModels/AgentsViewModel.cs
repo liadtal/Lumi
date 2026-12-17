@@ -4,7 +4,9 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Lumi.Localization;
@@ -15,9 +17,10 @@ using StrataSearch;
 
 namespace Lumi.ViewModels;
 
-public partial class AgentsViewModel : ObservableObject
+public partial class AgentsViewModel : ObservableObject, IDisposable
 {
     private readonly DataStore _dataStore;
+    private int _skillRefreshPending;
 
     public event Action? AgentsChanged;
 
@@ -93,8 +96,40 @@ public partial class AgentsViewModel : ObservableObject
          External.Opened += OnExternalOpened;
          External.CopyRequested += CopyExternal;
          External.PropertyChanged += OnExternalPropertyChanged;
+         _dataStore.SkillLibrary.Changed += OnSkillLibraryChanged;
          RefreshList();
      }
+
+    public void Dispose() => _dataStore.SkillLibrary.Changed -= OnSkillLibraryChanged;
+
+    // Skills live on disk and can change outside this page. The library raises Changed on the
+    // writer's thread; coalesce bursts into one UI-thread rebuild that keeps the editor's picks.
+    private void OnSkillLibraryChanged()
+    {
+        if (Interlocked.Exchange(ref _skillRefreshPending, 1) != 0)
+            return;
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            Interlocked.Exchange(ref _skillRefreshPending, 0);
+            var chosen = AvailableSkills.Where(static s => s.IsSelected).Select(static s => s.SkillId).ToHashSet();
+            var wasSyncing = _syncingEditor;
+            _syncingEditor = true;
+            try
+            {
+                RefreshAvailableSkills(null);
+                foreach (var skill in AvailableSkills)
+                    skill.IsSelected = chosen.Contains(skill.SkillId);
+            }
+            finally
+            {
+                _syncingEditor = wasSyncing;
+            }
+
+            UpdateDirtyState();
+            NotifySelectionCounts();
+        });
+    }
 
     /// <summary>Lumis (Copilot agents) from plugins and the GitHub Copilot folder: listed, usable, read-only.</summary>
     public ExternalCapabilitiesViewModel External { get; } = new(CapabilityKind.Agent);
@@ -371,10 +406,12 @@ public partial class AgentsViewModel : ObservableObject
     private void RefreshAvailableSkills(LumiAgent? agent)
     {
         AvailableSkills.Clear();
-        foreach (var skill in _dataStore.Data.Skills.OrderBy(s => s.Name))
+        foreach (var skill in _dataStore.SkillLibrary.List()
+                     .Where(static s => s.State == SkillState.Ok)
+                     .OrderBy(static s => s.DisplayName, StringComparer.CurrentCultureIgnoreCase))
         {
             var isAssigned = agent?.SkillIds.Contains(skill.Id) == true;
-            var toggle = new SkillToggle(skill.Id, skill.Name, skill.IconGlyph, skill.DisplayDescription, isAssigned);
+            var toggle = new SkillToggle(skill.Id, skill.DisplayName, skill.IconGlyph, skill.DisplayDescription, isAssigned);
             toggle.PropertyChanged += OnToggleChanged;
             AvailableSkills.Add(toggle);
         }

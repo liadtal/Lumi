@@ -82,7 +82,6 @@ public partial class DataStore : IChatContentSearch
 
     private AppData _data;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
-    private readonly SemaphoreSlim _skillSyncLock = new(1, 1);
     private readonly object _suggestionHistorySync = new();
     private IReadOnlyList<UserPromptHistoryItem>? _suggestionHistory;
     private DateTimeOffset _suggestionHistoryAt = DateTimeOffset.MinValue;
@@ -116,10 +115,15 @@ public partial class DataStore : IChatContentSearch
     public DataStore()
     {
         SkillsDirectory = SkillsDir;
+        SkillLibrary = new SkillLibrary(SkillsDir);
         Directory.CreateDirectory(AppDir);
         Directory.CreateDirectory(SkillsDir);
         Directory.CreateDirectory(CopilotConfigDir);
         _data = Load();
+        // Skills move to folders, keeping their ids, so chats and Lumis stay linked to them. The older
+        // built-in text migrations run first, on the data.json copy, so the folders get the text they
+        // produced. A failure must not stop Lumi from starting: the next start tries again.
+        var skillsMigrated = TryMigrateSkillsToFolders(runTextMigrations: true);
         // Chats live in the chat database. Chats the index still lists in the legacy layout are
         // imported first (metadata now, transcripts in the background), then the index drops them.
         var legacyIndexChats = _data.Chats;
@@ -127,7 +131,7 @@ public partial class DataStore : IChatContentSearch
             DatabaseFile, legacyIndexChats, ChatsDir, BackupLegacyIndexOnce);
         _chatStore.ChatContentCommitted += OnChatContentCommitted;
         _data.Chats = storedChats;
-        if (legacyIndexChats.Count > 0)
+        if (legacyIndexChats.Count > 0 || skillsMigrated)
             Save();
         // One-time migration: previous Lumi versions auto-injected an "api-key" header for Azure
         // AI Foundry URLs (services.ai.azure.com / *.openai.azure.com). Lumi no longer treats
@@ -147,21 +151,6 @@ public partial class DataStore : IChatContentSearch
         {
             Save();
         }
-        if (RemoveRetiredCodingHelpers(_data))
-        {
-            Save();
-            SyncSkillFiles();
-        }
-        if (MigrateCodeReviewerIndependence(_data))
-        {
-            Save();
-            SyncSkillFiles();
-        }
-        if (RemoveRetiredFeatureManagerSkill(_data))
-        {
-            Save();
-            SyncSkillFiles();
-        }
 
         StartLegacyImport();
         UpgradesChatStorage = _chatStore.NeedsUpgrade;
@@ -174,11 +163,48 @@ public partial class DataStore : IChatContentSearch
     {
         _usesPersistentStorage = false;
         _data = data ?? new AppData();
-        SkillsDirectory = string.IsNullOrWhiteSpace(skillsDirectoryOverride) ? SkillsDir : skillsDirectoryOverride;
+        // The library is read from disk, so an in-memory store must never see (or write to) the
+        // user's real skills folder. Without an override it gets a private folder that is only
+        // created if something writes a skill, inside an isolated profile when there is one.
+        SkillsDirectory = string.IsNullOrWhiteSpace(skillsDirectoryOverride)
+            ? Path.Combine(
+                UsesIsolatedProfile ? AppDir : Path.GetTempPath(),
+                "Lumi.InMemorySkills",
+                Guid.NewGuid().ToString("N"))
+            : skillsDirectoryOverride;
+        SkillLibrary = new SkillLibrary(SkillsDirectory);
+        // Tests describe old data through LegacySkills; only a test that owns its skills folder has
+        // them migrated, so no test writes into the real library.
+        if (!string.IsNullOrWhiteSpace(skillsDirectoryOverride))
+            TryMigrateSkillsToFolders(runTextMigrations: false);
+    }
+
+    /// <summary>
+    /// Moves skills to folders. A failure is logged and the next start retries. Returns true when
+    /// <c>data.json</c> needs saving.
+    /// </summary>
+    private bool TryMigrateSkillsToFolders(bool runTextMigrations)
+    {
+        var changed = false;
+        try
+        {
+            if (runTextMigrations)
+                changed = MigrateLegacySkillText(_data, OperatingSystem.IsWindows());
+            MigrateSkillsToFolders();
+        }
+        catch (Exception ex)
+        {
+            Trace.TraceError("[Skills] Moving skills to folders failed; will retry on next start: {0}", ex);
+        }
+
+        return changed;
     }
 
     public AppData Data => _data;
     internal bool UsesPersistentStorage => _usesPersistentStorage;
+
+    /// <summary>Lumi's skill library: the folders under <see cref="SkillsDirectory"/>.</summary>
+    public SkillLibrary SkillLibrary { get; }
 
     public void NotifyChatTagCatalogChanged(Guid tagId, object? source = null)
         => ChatTagCatalogChanged?.Invoke(tagId, source);
@@ -749,215 +775,182 @@ public partial class DataStore : IChatContentSearch
             WebPush = device.WebPush
         };
 
-    /// <summary>
-    /// Writes all skills as markdown files in the skills directory for the Copilot SDK.
-    /// </summary>
-    public void SyncSkillFiles()
-    {
-        Directory.CreateDirectory(SkillsDirectory);
+    /// <summary>Where the skills of older versions keep their content backups and copied files.</summary>
+    public string SkillBackupsDirectory => SkillLibrary.BackupsDirectory;
 
-        // Remove old files that no longer correspond to a skill
-        var existingFiles = Directory.GetFiles(SkillsDirectory, "*.md");
-        var validFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var skill in _data.Skills)
-        {
-            var safeName = SanitizeFileName(skill.Name);
-            var fileName = $"{safeName}.md";
-            validFileNames.Add(fileName);
-
-            var filePath = Path.Combine(SkillsDirectory, fileName);
-            var content = BuildSkillMarkdown(skill);
-            File.WriteAllText(filePath, content);
-        }
-
-        foreach (var file in existingFiles)
-        {
-            if (!validFileNames.Contains(Path.GetFileName(file)))
-                File.Delete(file);
-        }
-    }
-
-    /// <summary>Renders a skill's on-disk markdown (frontmatter + body), matching the mirror layout.</summary>
-    public static string BuildSkillMarkdown(Skill skill, string? name = null, string? description = null)
-    {
-        return $"""
-            ---
-            name: {EncodeYamlScalar(name ?? skill.Name)}
-            description: {EncodeYamlScalar(description ?? skill.Description)}
-            ---
-
-            {skill.Content}
-            """;
-    }
-
-    /// <summary>Encodes a string as a JSON-compatible YAML double-quoted scalar. Skill name and
-    /// description are always strings, so quoting every value avoids YAML implicit typing
-    /// (for example <c>true</c>, <c>123</c>, or a date) without custom scalar heuristics.</summary>
-    public static string EncodeYamlScalar(string? value)
-        => JsonSerializer.Serialize(value ?? "", AppDataJsonContext.Default.String);
-
-    /// <summary>Reverses <see cref="EncodeYamlScalar"/>. Plain (unquoted) scalars are returned as-is
-    /// for backward compatibility with older mirror files.</summary>
-    public static string DecodeYamlScalar(string raw)
-    {
-        if (raw.Length < 2 || raw[0] != '"' || raw[^1] != '"')
-            return raw;
-
-        return JsonSerializer.Deserialize(raw, AppDataJsonContext.Default.String)
-               ?? throw new JsonException("Quoted skill frontmatter value must be a JSON string.");
-    }
-
-    /// <summary>Absolute path of a skill's markdown mirror file for the given skill name.</summary>
-    public string GetSkillFilePath(string skillName)
-        => Path.Combine(SkillsDirectory, $"{SanitizeFileName(skillName)}.md");
-
-    /// <summary>True when another skill's name sanitizes to the same mirror filename, which would
-    /// let one skill's <c>.md</c> mirror overwrite another's (and make <c>import</c> read the wrong file).</summary>
-    public bool SkillFileNameConflicts(string skillName, Guid? excludeSkillId = null)
-    {
-        var target = SanitizeFileName(skillName);
-        return _data.Skills.Any(existing =>
-            existing.Id != excludeSkillId
-            && string.Equals(SanitizeFileName(existing.Name), target, StringComparison.OrdinalIgnoreCase));
-    }
-
-    /// <summary>Directory holding rolling per-skill content backups.</summary>
-    public string SkillBackupsDirectory => Path.Combine(SkillsDirectory, ".backups");
+    private string SkillMigrationMapFile => Path.Combine(SkillsDirectory, ".migration.json");
+    private string LegacySkillMirrorDirectory => Path.Combine(SkillsDirectory, ".legacy");
 
     /// <summary>
-    /// Folder for the files a skill added from a catalog brought with it (scripts, references,
-    /// templates). Keyed by id so renaming the skill never orphans them.
+    /// Runs the built-in text fixes older versions applied to skills in <c>data.json</c>, so a skill
+    /// still waiting for the folder migration gets the text it would have had. Skills already moved
+    /// to folders are left as they are. Also applies the Lumi-side parts of those fixes. Returns true
+    /// when <c>data.json</c> changed.
     /// </summary>
-    public string GetSkillBundleDirectory(Guid skillId)
-        => Path.Combine(SkillsDirectory, ".files", skillId.ToString("N"));
-
-    /// <summary>Removes a deleted skill's bundled files. Best effort: a locked file is left behind.</summary>
-    public void DeleteSkillBundle(Guid skillId)
+    internal bool MigrateLegacySkillText(AppData data, bool isWindows)
     {
-        var folder = GetSkillBundleDirectory(skillId);
-        try
+        ArgumentNullException.ThrowIfNull(data);
+        var map = ReadSkillMigrationMap();
+        var pending = new AppData
         {
-            if (Directory.Exists(folder))
-                Directory.Delete(folder, recursive: true);
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
-    }
+            Settings = data.Settings,
+            Agents = data.Agents,
+            LegacySkills = data.LegacySkills.Where(skill => !map.ContainsKey(skill.Id)).ToList(),
+        };
 
-    private const int MaxSkillBackupsPerSkill = 10;
-
-    /// <summary>
-    /// Writes the prior skill body to a timestamped backup and prunes to the most recent
-    /// <see cref="MaxSkillBackupsPerSkill"/> backups for that skill. Returns the backup path.
-    /// </summary>
-    public string BackupSkillContent(Guid skillId, string priorContent)
-    {
-        var backupsDir = SkillBackupsDirectory;
-        Directory.CreateDirectory(backupsDir);
-
-        var baseName = $"{skillId}-{DateTime.Now:yyyyMMdd-HHmmss}";
-        var path = Path.Combine(backupsDir, baseName + ".md");
-        var attempt = 0;
-        while (File.Exists(path))
+        var changed = false;
+        if (data.Settings.DefaultsSeeded)
+            changed |= MigratePlatformSpecificBuiltInSkills(pending, isWindows);
+        changed |= RemoveRetiredCodingHelpers(pending);
+        changed |= MigrateCodeReviewerIndependence(pending);
+        var before = pending.LegacySkills.ToList();
+        if (RemoveRetiredFeatureManagerSkill(pending))
         {
-            attempt++;
-            path = Path.Combine(backupsDir, $"{baseName}-{attempt}.md");
-        }
-        WriteAllTextAtomic(path, priorContent);
-
-        var existing = new DirectoryInfo(backupsDir)
-            .GetFiles($"{skillId}-*.md")
-            .OrderByDescending(f => f.LastWriteTimeUtc)
-            .ThenByDescending(f => f.Name, StringComparer.Ordinal)
-            .ToList();
-        foreach (var stale in existing.Skip(MaxSkillBackupsPerSkill))
-        {
-            try { stale.Delete(); }
-            catch (IOException) { /* best-effort prune */ }
+            var removed = before.Except(pending.LegacySkills).ToHashSet();
+            data.LegacySkills.RemoveAll(removed.Contains);
+            changed = true;
         }
 
-        return path;
-    }
-
-    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
-
-    private static void WriteAllTextAtomic(string path, string contents)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var tempPath = Path.Combine(
-            Path.GetDirectoryName(path)!,
-            $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
-        File.WriteAllText(tempPath, contents, Utf8NoBom);
-        File.Move(tempPath, path, overwrite: true);
+        return changed;
     }
 
     /// <summary>
-    /// Writes specific skills (by ID) to the skills directory. Returns the directory path.
+    /// Moves skills from <c>data.json</c> into library folders (design §5.9), each keeping its id as
+    /// <c>metadata.lumi-id</c>, so chats and Lumis need no change. Driven by <c>skills\.migration.json</c>,
+    /// which maps each old id to its folder name: a skill already in the map is skipped, so the step is
+    /// safe to repeat and a skill deleted later never comes back. <c>data.json</c> is left as it was.
     /// </summary>
-    public string SyncSkillFilesForIds(List<Guid> skillIds)
+    internal void MigrateSkillsToFolders()
     {
-        return SyncSkillFilesForIdsAsync(skillIds).GetAwaiter().GetResult();
-    }
-
-    public async Task<string> SyncSkillFilesForIdsAsync(List<Guid> skillIds, CancellationToken cancellationToken = default)
-    {
-        var dir = Path.Combine(AppDir, "active-skills");
-        var skillIdSet = skillIds.Count > 0 ? skillIds.ToHashSet() : null;
-        var skills = skillIdSet is { Count: > 0 }
-            ? _data.Skills.Where(s => skillIdSet.Contains(s.Id)).OrderBy(s => s.Id).ToList()
-            : _data.Skills.OrderBy(s => s.Id).ToList();
-        var syncHash = BuildSkillSyncHash(skills);
-
-        await _skillSyncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        var map = ReadSkillMigrationMap();
+        var pending = _data.LegacySkills.Where(skill => !map.ContainsKey(skill.Id)).ToList();
+        if (pending.Count > 0)
         {
-            if (_activeSkillSyncHash == syncHash
-                && string.Equals(_activeSkillSyncDirectory, dir, StringComparison.Ordinal)
-                && Directory.Exists(dir))
+            if (_usesPersistentStorage)
+                BackupDataFileOnce("data.json.pre-skill-folders.bak");
+
+            var mirrorOwners = _data.LegacySkills
+                .GroupBy(static skill => SanitizeFileName(skill.Name), StringComparer.OrdinalIgnoreCase)
+                .Where(static group => group.Count() == 1)
+                .ToDictionary(static group => group.Key, static group => group.Single().Id, StringComparer.OrdinalIgnoreCase);
+
+            Exception? firstFailure = null;
+            var failures = 0;
+            foreach (var legacy in pending)
             {
-                return dir;
+                try
+                {
+                    map[legacy.Id] = MigrateSkillToFolder(legacy, mirrorOwners);
+                    WriteSkillMigrationMap(map);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Keep going so one locked folder doesn't hold back the rest; this skill isn't in
+                    // the map, so the next start retries it.
+                    Trace.TraceWarning("[Skills] Could not move skill '{0}' to a folder: {1}", legacy.Name, ex.Message);
+                    firstFailure ??= ex;
+                    failures++;
+                }
             }
 
-            Directory.CreateDirectory(dir);
-
-            foreach (var f in Directory.GetFiles(dir, "*.md"))
-                File.Delete(f);
-
-            foreach (var skill in skills)
-            {
-                var safeName = SanitizeFileName(skill.Name);
-                var filePath = Path.Combine(dir, $"{safeName}.md");
-                var content = BuildSkillMarkdown(skill);
-                await File.WriteAllTextAsync(filePath, content, cancellationToken).ConfigureAwait(false);
-            }
-
-            _activeSkillSyncHash = syncHash;
-            _activeSkillSyncDirectory = dir;
-            return dir;
+            if (firstFailure is not null)
+                throw new IOException($"{failures} skill(s) could not be moved to folders.", firstFailure);
         }
-        finally
+
+        MoveLegacySkillMirrors();
+    }
+
+    private string MigrateSkillToFolder(LegacySkill legacy, IReadOnlyDictionary<string, Guid> mirrorOwners)
+    {
+        var description = legacy.Description;
+        var body = legacy.Content;
+        // Older versions kept a mirror of each skill as skills\<name>.md and read hand edits back
+        // only through manage_skills import. An edited mirror wins; the data.json text is backed up.
+        var mirrorName = SanitizeFileName(legacy.Name);
+        var mirror = Path.Combine(SkillsDirectory, mirrorName + ".md");
+        var mirrorWon = false;
+        if (mirrorOwners.TryGetValue(mirrorName, out var owner) && owner == legacy.Id
+            && SkillLibrary.TryReadAllText(mirror) is { } mirrorText
+            && Lumi.Services.Sharing.Frontmatter.TryParse(mirrorText, out var mirrorFrontmatter, out var mirrorBody, out _)
+            && !string.Equals(mirrorBody.Trim(), Lumi.Services.Sharing.PackText.NormalizeNewlines(body).Trim(), StringComparison.Ordinal))
         {
-            _skillSyncLock.Release();
+            body = mirrorBody;
+            description = mirrorFrontmatter.GetString("description") ?? description;
+            mirrorWon = true;
+        }
+
+        var created = SkillLibrary.Create(new SkillDraft(
+            legacy.Name,
+            description,
+            body,
+            legacy.IconGlyph,
+            legacy.IsBuiltIn,
+            Id: legacy.Id,
+            CreatedAt: legacy.CreatedAt));
+        if (mirrorWon)
+            SkillLibrary.BackupSkillFile(created.Name, legacy.Content);
+        return created.Name;
+    }
+
+    private Dictionary<Guid, string> ReadSkillMigrationMap()
+    {
+        var text = SkillLibrary.TryReadAllText(SkillMigrationMapFile);
+        if (string.IsNullOrWhiteSpace(text))
+            return [];
+
+        try
+        {
+            return JsonSerializer.Deserialize(text, AppDataJsonContext.Default.DictionaryGuidString) ?? [];
+        }
+        catch (JsonException ex)
+        {
+            // A damaged map would migrate every skill again; keep it for inspection and stop here.
+            throw new IOException($"Could not read {SkillMigrationMapFile}: {ex.Message}", ex);
         }
     }
 
-    private static int BuildSkillSyncHash(IReadOnlyList<Skill> skills)
+    private void WriteSkillMigrationMap(Dictionary<Guid, string> map)
+        => SkillLibrary.WriteAllTextAtomic(
+            SkillMigrationMapFile,
+            JsonSerializer.Serialize(map, AppDataJsonContext.Default.DictionaryGuidString));
+
+    // The single-file mirrors older versions wrote. The runtime ignores loose .md files, but they would
+    // read as stale copies next to the folders. An older Lumi run after a downgrade writes them again.
+    private void MoveLegacySkillMirrors()
     {
-        var hash = new HashCode();
-        hash.Add(skills.Count);
-        foreach (var skill in skills)
+        if (!Directory.Exists(SkillsDirectory))
+            return;
+
+        foreach (var file in Directory.GetFiles(SkillsDirectory, "*.md"))
         {
-            hash.Add(skill.Id);
-            hash.Add(skill.Name, StringComparer.Ordinal);
-            hash.Add(skill.Description, StringComparer.Ordinal);
-            hash.Add(skill.Content, StringComparer.Ordinal);
+            try
+            {
+                Directory.CreateDirectory(LegacySkillMirrorDirectory);
+                File.Move(file, Path.Combine(LegacySkillMirrorDirectory, Path.GetFileName(file)), overwrite: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Trace.TraceWarning("[Skills] Could not move {0} aside: {1}", file, ex.Message);
+            }
         }
-        return hash.ToHashCode();
+    }
+
+    private static void BackupDataFileOnce(string backupName)
+        => BackupDataFileOnce(DataFile, Path.Combine(AppDir, backupName));
+
+    internal static void BackupDataFileOnce(string dataFile, string backup)
+    {
+        if (File.Exists(backup) || !File.Exists(dataFile))
+            return;
+
+        try
+        {
+            File.Copy(dataFile, backup);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Trace.TraceWarning("[Skills] Could not back up data.json before the skill migration: {0}", ex.Message);
+        }
     }
 
     private static string SanitizeFileName(string name)
@@ -1048,17 +1041,73 @@ public partial class DataStore : IChatContentSearch
         return changed;
     }
 
-    private static Skill? FindBuiltInSkill(AppData data, string name)
-        => data.Skills.FirstOrDefault(skill =>
+    private static LegacySkill? FindBuiltInSkill(AppData data, string name)
+        => data.LegacySkills.FirstOrDefault(skill =>
             skill.IsBuiltIn && string.Equals(skill.Name, name, StringComparison.OrdinalIgnoreCase));
 
-    private static bool ReplaceSkillContent(Skill? skill, string obsolete, string desired)
+    private static bool ReplaceSkillContent(LegacySkill? skill, string obsolete, string desired)
     {
         if (skill is null || !skill.Content.Contains(obsolete, StringComparison.Ordinal))
             return false;
 
         skill.Content = skill.Content.Replace(obsolete, desired, StringComparison.Ordinal);
         return true;
+    }
+
+    /// <summary>
+    /// Writes built-in skills into the library. The seed text is kept in the old record shape so it
+    /// reads the same as before; nothing goes to <c>data.json</c>. Returns their ids, in order.
+    /// </summary>
+    private List<Guid> SeedBuiltInSkills(IEnumerable<LegacySkill> skills)
+    {
+        var ids = new List<Guid>();
+        foreach (var skill in skills)
+        {
+            var created = SkillLibrary.Create(new SkillDraft(
+                skill.Name,
+                skill.Description,
+                skill.Content,
+                skill.IconGlyph,
+                IsBuiltIn: true,
+                Id: skill.Id,
+                CreatedAt: skill.CreatedAt));
+            ids.Add(created.Id);
+        }
+
+        return ids;
+    }
+
+    // The library form of MigratePlatformSpecificBuiltInSkills: a data folder moved between Windows
+    // and another OS swaps the OS-specific wording of the built-in skills that still carry it.
+    private void MigratePlatformSpecificLibrarySkills(bool isWindows)
+    {
+        var desired = CreatePlatformSkillText(isWindows);
+        var obsolete = CreatePlatformSkillText(!isWindows);
+        PatchBuiltInSkill("Document Creator", (description, body) => (description, body
+            .Replace(obsolete.DocumentWord, desired.DocumentWord, StringComparison.Ordinal)
+            .Replace(obsolete.DocumentExcel, desired.DocumentExcel, StringComparison.Ordinal)
+            .Replace(obsolete.DocumentPowerPoint, desired.DocumentPowerPoint, StringComparison.Ordinal)));
+        PatchBuiltInSkill("Website Creator", (description, body) => (
+            string.Equals(description, obsolete.WebsiteDescription, StringComparison.Ordinal) ? desired.WebsiteDescription : description,
+            body
+                .Replace(obsolete.WebsitePresentation, desired.WebsitePresentation, StringComparison.Ordinal)
+                .Replace(obsolete.WebsiteSaveStep, desired.WebsiteSaveStep, StringComparison.Ordinal)
+                .Replace(obsolete.WebsiteOpenStep, desired.WebsiteOpenStep, StringComparison.Ordinal)
+                .Replace(obsolete.WebsiteOpenRule, desired.WebsiteOpenRule, StringComparison.Ordinal)));
+    }
+
+    private void PatchBuiltInSkill(string displayName, Func<string, string, (string Description, string Body)> patch)
+    {
+        if (SkillLibrary.Find(SkillLibrary.ToSkillName(displayName)) is not { IsBuiltIn: true } skill)
+            return;
+
+        var body = SkillLibrary.ReadInstructions(skill);
+        var (description, patched) = patch(skill.Description, body);
+        if (string.Equals(description, skill.Description, StringComparison.Ordinal)
+            && string.Equals(patched, body, StringComparison.Ordinal))
+            return;
+
+        SkillLibrary.Save(skill.Name, SkillDraft.From(skill, patched) with { Description = description });
     }
 
     private void SeedDefaults()
@@ -1071,18 +1120,14 @@ public partial class DataStore : IChatContentSearch
         var platformText = CreatePlatformSkillText(isWindows);
         if (_data.Settings.DefaultsSeeded)
         {
-            if (MigratePlatformSpecificBuiltInSkills(_data, isWindows))
-            {
-                Save();
-                SyncSkillFiles();
-            }
+            MigratePlatformSpecificLibrarySkills(isWindows);
             return;
         }
 
         // ── Default Skills ──
 
-        _data.Skills.AddRange([
-            new Skill
+        SeedBuiltInSkills([
+            new LegacySkill
             {
                 Name = "Document Creator",
                 Description = Loc.GetEnglish(nameof(Loc.BuiltIn_DocumentCreator_Description)),
@@ -1104,7 +1149,7 @@ public partial class DataStore : IChatContentSearch
                     Ask the user what content they want if not specified.
                     """
             },
-            new Skill
+            new LegacySkill
             {
                 Name = "Web Researcher",
                 Description = Loc.GetEnglish(nameof(Loc.BuiltIn_WebResearcher_Description)),
@@ -1125,7 +1170,7 @@ public partial class DataStore : IChatContentSearch
                     If the topic is broad, ask clarifying questions first.
                     """
             },
-            new Skill
+            new LegacySkill
             {
                 Name = "File Organizer",
                 Description = Loc.GetEnglish(nameof(Loc.BuiltIn_FileOrganizer_Description)),
@@ -1146,7 +1191,7 @@ public partial class DataStore : IChatContentSearch
                     Create a backup plan for destructive operations.
                     """
             },
-            new Skill
+            new LegacySkill
             {
                 Name = "Code Helper",
                 Description = Loc.GetEnglish(nameof(Loc.BuiltIn_CodeHelper_Description)),
@@ -1167,7 +1212,7 @@ public partial class DataStore : IChatContentSearch
                     Test scripts when possible by running them.
                     """
             },
-            new Skill
+            new LegacySkill
             {
                 Name = "Email Drafter",
                 Description = Loc.GetEnglish(nameof(Loc.BuiltIn_EmailDrafter_Description)),
@@ -1187,7 +1232,7 @@ public partial class DataStore : IChatContentSearch
                     Adapt writing style to the user's preferences as you learn them.
                     """
             },
-            new Skill
+            new LegacySkill
             {
                 Name = "Website Creator",
                 Description = platformText.WebsiteDescription,
@@ -1345,7 +1390,6 @@ public partial class DataStore : IChatContentSearch
 
         _data.Settings.DefaultsSeeded = true;
         Save();
-        SyncSkillFiles();
     }
 
     private void SeedCodingLumi()
@@ -1353,7 +1397,7 @@ public partial class DataStore : IChatContentSearch
         if (_data.Settings.CodingLumiSeeded) return;
 
         // ── Coding Skills ──
-        var architectureSkill = new Skill
+        var architectureSkill = new LegacySkill
         {
             Name = "Architecture Advisor",
             Description = Loc.GetEnglish(nameof(Loc.BuiltIn_ArchitectureAdvisor_Description)),
@@ -1400,7 +1444,7 @@ public partial class DataStore : IChatContentSearch
                 """
         };
 
-        var debugSkill = new Skill
+        var debugSkill = new LegacySkill
         {
             Name = "Debug Expert",
             Description = Loc.GetEnglish(nameof(Loc.BuiltIn_DebugExpert_Description)),
@@ -1455,7 +1499,7 @@ public partial class DataStore : IChatContentSearch
                 """
         };
 
-        var codeReviewSkill = new Skill
+        var codeReviewSkill = new LegacySkill
         {
             Name = "Code Reviewer Pro",
             Description = Loc.GetEnglish(nameof(Loc.BuiltIn_CodeReviewer_Description)),
@@ -1509,7 +1553,7 @@ public partial class DataStore : IChatContentSearch
                 """
         };
 
-        _data.Skills.AddRange([architectureSkill, debugSkill, codeReviewSkill]);
+        var codingSkillIds = SeedBuiltInSkills([architectureSkill, debugSkill, codeReviewSkill]);
 
         // ── Coding Lumi Agent ──
         _data.Agents.Add(new LumiAgent
@@ -1518,7 +1562,7 @@ public partial class DataStore : IChatContentSearch
             Description = Loc.GetEnglish(nameof(Loc.BuiltIn_CodingLumi_Description)),
             IconGlyph = "⚡",
             IsBuiltIn = true,
-            SkillIds = [architectureSkill.Id, debugSkill.Id, codeReviewSkill.Id],
+            SkillIds = codingSkillIds,
             HasExplicitToolSelection = true,
             ToolNames = [
                 "lumi_fetch",
@@ -1635,7 +1679,6 @@ public partial class DataStore : IChatContentSearch
         _data.Settings.CodingLumiBrowserToolsSeeded = true;
         _data.Settings.CodeReviewerIndependenceSeeded = true;
         Save();
-        SyncSkillFiles();
     }
 
     private const string CodeReviewerIndependenceSection = """
@@ -1729,7 +1772,7 @@ public partial class DataStore : IChatContentSearch
             }
         }
 
-        foreach (var skill in data.Skills)
+        foreach (var skill in data.LegacySkills)
         {
             if (!skill.IsBuiltIn
                 || !(skill.Name.Equals("Debug Expert", StringComparison.OrdinalIgnoreCase)
@@ -1797,7 +1840,7 @@ public partial class DataStore : IChatContentSearch
     internal static bool RemoveRetiredFeatureManagerSkill(AppData data)
     {
         ArgumentNullException.ThrowIfNull(data);
-        return data.Skills.RemoveAll(skill =>
+        return data.LegacySkills.RemoveAll(skill =>
             skill.IsBuiltIn
             && skill.Name.Equals("Lumi Feature Manager", StringComparison.OrdinalIgnoreCase)) > 0;
     }

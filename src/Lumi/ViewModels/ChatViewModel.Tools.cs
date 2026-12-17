@@ -40,9 +40,10 @@ public partial class ChatViewModel
         var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var activeLumiAgent = _dataStore.Data.Agents.FirstOrDefault(agent =>
             string.Equals(agent.Name, activeAgentName, StringComparison.OrdinalIgnoreCase));
-        var skillNames = LumiSkillProvider.IsAllowedForAgent(activeLumiAgent)
-            ? LumiSkillProvider.GetRuntimeNames(_dataStore.Data.Skills, capabilities)
-            : new Dictionary<Guid, string>();
+        // Library skills reach the runtime through the session's skill directories, which only
+        // include the library when the active agent may use the skill tool.
+        var libraryAllowed = IsLibrarySkillToolAllowed(activeLumiAgent);
+        var librarySkills = _dataStore.SkillLibrary.List();
         foreach (var agent in _dataStore.Data.Agents)
         {
             // CustomAgentConfig.Tools is an SDK-wide allowlist when the agent is active, so setting
@@ -55,8 +56,8 @@ public partial class ChatViewModel
                 Description = agent.Description,
                 Prompt = agent.SystemPrompt,
                 Skills = !string.Equals(agent.Name, activeAgentName, StringComparison.OrdinalIgnoreCase)
-                    && agent.SkillIds.Count > 0
-                    ? agent.SkillIds.Where(skillNames.ContainsKey).Select(id => skillNames[id]).ToList()
+                    && libraryAllowed
+                    ? BuildAgentSkillNames(agent, librarySkills)
                     : null,
             });
             seenNames.Add(agent.Name);
@@ -115,6 +116,20 @@ public partial class ChatViewModel
         return agents;
     }
 
+    /// <summary>
+    /// The runtime names (folder names) of a sub-agent's library skills, which the runtime finds in
+    /// the session's skill directories. The active persona's skills are already in the system prompt.
+    /// </summary>
+    private static List<string>? BuildAgentSkillNames(LumiAgent agent, IReadOnlyList<Skill> librarySkills)
+    {
+        var names = agent.SkillIds
+            .Select(id => librarySkills.FirstOrDefault(skill => skill.Id == id && skill.State == SkillState.Ok)?.Name)
+            .OfType<string>()
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        return names.Count > 0 ? names : null;
+    }
+
     private LumiFeatureManager? _lumiFeatureManager;
     private readonly HashSet<Guid> _pendingSessionInvalidations = [];
     private readonly HashSet<Guid> _pendingSessionReconfigurations = [];
@@ -146,14 +161,14 @@ public partial class ChatViewModel
         return CancellationToken.None;
     }
 
-    private List<AIFunction> BuildCustomTools(Guid chatId, LumiAgent? activeAgent, LumiSkillProvider? skillProvider = null)
+    private List<AIFunction> BuildCustomTools(Guid chatId, LumiAgent? activeAgent)
     {
         var tools = new List<AIFunction>();
         tools.AddRange(BuildMemoryTools());
         tools.Add(BuildAnnounceFileTool(chatId));
         tools.Add(BuildAskQuestionTool(chatId));
         tools.Add(BuildAskInputTool(chatId));
-        tools.AddRange(BuildLumiManagementTools(chatId, skillProvider));
+        tools.AddRange(BuildLumiManagementTools(chatId));
         tools.AddRange(BuildWebTools());
         if (NativeBrowserLogic.IsEmbeddedBrowserAvailable)
             tools.AddRange(BuildBrowserTools(chatId));
@@ -964,24 +979,6 @@ public partial class ChatViewModel
         return normalizedPath;
     }
 
-    private LumiSkillProvider? BuildLumiSkillProvider(LumiAgent? activeAgent, CapabilitySnapshot capabilities)
-    {
-        if (!LumiSkillProvider.IsAllowedForAgent(activeAgent))
-            return null;
-
-        return new LumiSkillProvider(async cancellationToken =>
-            await Dispatcher.UIThread.InvokeAsync<IReadOnlyList<Skill>>(
-                () => _dataStore.Data.Skills.Select(skill => new Skill
-                {
-                    Id = skill.Id,
-                    Name = skill.Name,
-                    Description = skill.Description,
-                    Content = skill.Content,
-                }).ToArray(),
-                DispatcherPriority.Normal,
-                cancellationToken), capabilities);
-    }
-
     private AIFunction BuildAskQuestionTool(Guid chatId)
     {
         return AIFunctionFactory.Create(
@@ -1113,7 +1110,7 @@ public partial class ChatViewModel
         }
     }
 
-    private List<AIFunction> BuildLumiManagementTools(Guid chatId, LumiSkillProvider? skillProvider)
+    private List<AIFunction> BuildLumiManagementTools(Guid chatId)
     {
         var tools = new List<AIFunction>
         {
@@ -1170,7 +1167,7 @@ public partial class ChatViewModel
                     [Description("Skill ID or exact name for update/delete/import. Omit for create/list.")] string? identifier = null,
                     [Description("Skill name for create, or the new name for update.")] string? name = null,
                     [Description("Short skill description shown in the Available Skills list.")] string? description = null,
-                    [Description("Full markdown content. Required for create. For editing an EXISTING skill, PREFER updateMode='patch' with editOldString/editNewString instead of resending the whole body — safer for large skills.")] string? content = null,
+                    [Description("Full markdown instructions (the SKILL.md body). Required for create. For editing an EXISTING skill, PREFER updateMode='patch' with editOldString/editNewString instead of resending the whole body — safer for large skills.")] string? content = null,
                     [Description("Optional icon glyph, e.g. ⚡ or 📄.")] string? iconGlyph = null,
                     [Description("Optional text query for list filtering.")] string? query = null,
                     [Description("Edit mode for update: 'replace' (default, full body), 'patch' (surgical single-occurrence swap via editOldString/editNewString), 'append', 'prepend', or 'replaceSection'. PREFER 'patch' for edits to existing skills.")] string? updateMode = null,
@@ -1178,10 +1175,10 @@ public partial class ChatViewModel
                     [Description("For updateMode='patch'/'append'/'prepend'/'replaceSection': the replacement/added text.")] string? editNewString = null) =>
                 {
                     var result = FeatureManager.ManageSkills(action, identifier, name, description, content, iconGlyph, query, updateMode, editOldString, editNewString);
-                    return await ApplyFeatureChangeAsync(result, chatId, skillProvider);
+                    return await ApplyFeatureChangeAsync(result, chatId);
                 },
                 "manage_skills",
-                "List, create, update, delete, or import Lumi skills. Use this only when the user explicitly asks to manage Lumi's internal skills. For edits to an EXISTING skill, PREFER updateMode='patch' with editOldString/editNewString (or 'append'/'prepend'/'replaceSection') instead of resending the full content — it is safer and avoids truncation on large skills. Use full content only for create or an intentional full rewrite.",
+                "List, create, update, delete, or import Lumi skills. Use this only when the user explicitly asks to manage Lumi's internal skills. Each skill is a folder holding SKILL.md; results include the folder path, so you can add scripts or reference files to it with your file tools. For edits to an EXISTING skill, PREFER updateMode='patch' with editOldString/editNewString (or 'append'/'prepend'/'replaceSection') instead of resending the full content — it is safer and avoids truncation on large skills. Use full content only for create or an intentional full rewrite.",
                 Lumi.Models.AppDataJsonContext.Default.Options),
 
             AIFunctionFactory.Create(
@@ -1893,14 +1890,10 @@ public partial class ChatViewModel
 
     private async Task<string> ApplyFeatureChangeAsync(
         FeatureChangeResult result,
-        Guid sourceChatId,
-        LumiSkillProvider? skillProvider = null)
+        Guid sourceChatId)
     {
         if (!result.DataChanged)
-            return AppendNativeSkillInvocations(result, skillProvider);
-
-        if (result.SyncSkillFiles)
-            _dataStore.SyncSkillFiles();
+            return result.Message;
 
         await SaveIndexAsync();
 
@@ -1926,22 +1919,7 @@ public partial class ChatViewModel
             }
         }
 
-        return AppendNativeSkillInvocations(result, skillProvider);
-    }
-
-    internal static string AppendNativeSkillInvocations(FeatureChangeResult result, LumiSkillProvider? skillProvider)
-    {
-        if (skillProvider is null || result.SkillIds is not { Count: > 0 } skillIds)
-            return result.Message;
-
-        var calls = skillIds
-            .Select(id => (Id: id, Name: skillProvider.GetInvocationName(id)))
-            .Where(skill => skill.Name is not null)
-            .Select(skill => $"- {skill.Id}: `skill({{\"skill\":\"{skill.Name}\"}})`")
-            .ToArray();
-        return calls.Length == 0
-            ? result.Message
-            : $"{result.Message}\n\nNative skill calls for this chat (use these invocation names):\n{string.Join("\n", calls)}";
+        return result.Message;
     }
 
     private void ApplyFeatureChangeUiState(FeatureChangeResult result, Guid sourceChatId)
@@ -1952,6 +1930,58 @@ public partial class ChatViewModel
             _staleBackgroundJobPromptChats.Add(sourceChatId);
         FeatureCatalogChanged?.Invoke(this, result);
         FeatureManagementStateChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// A skill in the library was created, edited, renamed or deleted, from Lumi or on disk.
+    /// Chips re-resolve, sessions that preload a library skill pick up its new text on their next
+    /// send, and every live session re-reads its skill directories so the <c>skill</c> tool lists
+    /// the current library.
+    /// </summary>
+    private void OnSkillLibraryChanged()
+        => Dispatcher.UIThread.Post(() =>
+        {
+            if (_isDisposed)
+                return;
+
+            if (RefreshActiveSkillChipsFromState())
+                _ = SaveIndexAsync();
+            RefreshComposerCatalogs(syncProjectContextMcpSelections: false);
+
+            foreach (var chatId in _sessionCache.Keys.ToArray())
+            {
+                if (_runtimeStates.TryGetValue(chatId, out var runtime)
+                    && runtime.Chat is { } chat
+                    && MayPreloadLibrarySkill(chat))
+                {
+                    InvalidateSessionConfiguration(chat);
+                }
+            }
+
+            _ = ReloadSessionSkillsAsync(_sessionCache.Values.Distinct().ToArray());
+        });
+
+    /// <summary>True when the chat may carry library skill text in its prompt.</summary>
+    private bool MayPreloadLibrarySkill(Chat chat)
+        => chat.ActiveSkillIds.Count > 0
+           || chat.AgentId is { } agentId
+              && _dataStore.Data.Agents.FirstOrDefault(agent => agent.Id == agentId) is { SkillIds.Count: > 0 };
+
+    private static async Task ReloadSessionSkillsAsync(IReadOnlyList<CopilotSession> sessions)
+    {
+        foreach (var session in sessions)
+        {
+            try
+            {
+                var diagnostics = await session.Rpc.Skills.ReloadAsync();
+                if (diagnostics.Errors is { Count: > 0 } errors)
+                    System.Diagnostics.Debug.WriteLine($"[Skills] Reload reported errors for {session.SessionId}: {string.Join("; ", errors)}");
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Skills] Reload failed for {session.SessionId}: {ex.Message}");
+            }
+        }
     }
 
     internal void RefreshFeatureCatalogState(FeatureChangeResult result)
@@ -1996,19 +2026,23 @@ public partial class ChatViewModel
 
     private bool RefreshActiveSkillChipsFromState()
     {
-        var skillsById = _dataStore.Data.Skills.ToDictionary(skill => skill.Id);
+        var librarySkills = _dataStore.SkillLibrary.List();
         var capabilities = GetCapabilities();
         var filteredIds = new List<Guid>();
         var filteredExternalNames = new List<string>();
         var chips = new List<StrataTheme.Controls.StrataComposerChip>();
 
-        foreach (var skillId in ActiveSkillIds.ToList())
+        foreach (var skillId in ActiveSkillIds.Distinct().ToList())
         {
-            if (!skillsById.TryGetValue(skillId, out var skill))
+            // A skill whose folder is temporarily broken keeps its place with a warning chip; one
+            // whose folder is gone is dropped.
+            if (librarySkills.FirstOrDefault(skill => skill.Id == skillId) is not { } skill)
                 continue;
 
             filteredIds.Add(skillId);
-            chips.Add(new StrataTheme.Controls.StrataComposerChip(skill.Name, skill.IconGlyph));
+            chips.Add(new StrataTheme.Controls.StrataComposerChip(
+                skill.DisplayName,
+                skill.State == SkillState.Ok ? skill.IconGlyph : "⚠"));
         }
 
         foreach (var name in _activeExternalSkillNames

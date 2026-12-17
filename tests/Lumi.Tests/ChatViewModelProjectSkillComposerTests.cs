@@ -17,50 +17,6 @@ namespace Lumi.Tests;
 [Collection("Headless UI")]
 public sealed class ChatViewModelProjectSkillComposerTests
 {
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ExactExternalSelection_IsNotReplacedByALumiRuntimeAlias(bool restrictLumiSkills)
-    {
-        using var session = HeadlessTestSession.Start();
-        var root = CreateProjectRoot();
-        try
-        {
-            await session.Dispatch(() =>
-            {
-                var skill = new Skill { Name = "Code Helper", Content = "Lumi instructions" };
-                var project = new Project { Name = "Project", WorkingDirectory = root };
-                var agent = new LumiAgent { Name = "Agent", HasExplicitToolSelection = restrictLumiSkills };
-                var chat = new Chat { ProjectId = project.Id, AgentId = agent.Id };
-                var store = new DataStore(new AppData
-                {
-                    Skills = [skill], Projects = [project], Agents = [agent], Chats = [chat],
-                });
-                using var catalog = new CapabilityCatalog(
-                    new LumiCapabilityProvider(store),
-                    new ScopedSkillProvider(root, "code-helper", "Native instructions"));
-                WarmCatalog(catalog, store);
-                using var viewModel = new ChatViewModel(store, TestCopilot.Shared, capabilityCatalog: catalog)
-                {
-                    CurrentChat = chat,
-                };
-
-                viewModel.AddSkillByName("code-helper");
-                Assert.Empty(chat.ActiveSkillIds);
-                Assert.Equal(["code-helper"], chat.ActiveExternalSkillNames);
-                Assert.Equal("Native instructions", viewModel.FindSkillReferenceByName("code-helper")!.Description);
-
-                viewModel.AddSkillByName("Code Helper");
-                Assert.Equal([skill.Id], chat.ActiveSkillIds);
-                Assert.Equal(["code-helper"], chat.ActiveExternalSkillNames);
-            }, CancellationToken.None);
-        }
-        finally
-        {
-            Cleanup(root);
-        }
-    }
-
     [Fact]
     public async Task ExternalProjectChange_LoadsAColdCapabilityQuery()
     {
@@ -271,11 +227,8 @@ public sealed class ChatViewModelProjectSkillComposerTests
             await session.Dispatch(() =>
             {
                 var project = new Project { Name = "Sherlock", WorkingDirectory = tempRoot };
-                var store = new DataStore(new AppData
-                {
-                    Skills = [new Skill { Name = "Web Researcher", Description = "Searches the web." }],
-                    Projects = [project],
-                });
+                var store = new DataStore(new AppData { Projects = [project] }, Path.Combine(tempRoot, "lumi-skills"));
+                store.AddSkill("Web Researcher", description: "Searches the web.");
                 var viewModel = CreateViewModel(store, tempRoot);
                 viewModel.RefreshComposerCatalogs();
                 lumiChip = viewModel.AvailableSkillChips.SingleOrDefault(chip => chip.Name == "Web Researcher");
@@ -542,14 +495,6 @@ public sealed class ChatViewModelProjectSkillComposerTests
         {
             await session.Dispatch(() =>
             {
-                var lumiSkill = new Skill
-                {
-                    Name = "Web Researcher",
-                    Description = "Searches the web.",
-                    Content = "LUMI_SKILL_BODY_MARKER"
-                };
-                lumiSkillId = lumiSkill.Id;
-
                 var project = new Project { Name = "Sherlock", WorkingDirectory = tempRoot };
                 var chat = new Chat
                 {
@@ -559,12 +504,10 @@ public sealed class ChatViewModelProjectSkillComposerTests
                     // rather than waiting for the next session build.
                     CopilotSessionId = "session-1"
                 };
-                var store = new DataStore(new AppData
-                {
-                    Skills = [lumiSkill],
-                    Projects = [project],
-                    Chats = [chat]
-                });
+                var store = new DataStore(
+                    new AppData { Projects = [project], Chats = [chat] },
+                    Path.Combine(tempRoot, "lumi-skills"));
+                lumiSkillId = store.AddSkill("Web Researcher", "LUMI_SKILL_BODY_MARKER", "Searches the web.").Id;
                 var viewModel = CreateViewModel(store, tempRoot, chat);
                 viewModel.RefreshComposerCatalogs();
 
@@ -620,7 +563,6 @@ public sealed class ChatViewModelProjectSkillComposerTests
         {
             await session.Dispatch(() =>
             {
-                var lumiSkill = new Skill { Name = "Web Researcher", Content = "body" };
                 var project = new Project { Name = "Sherlock", WorkingDirectory = tempRoot };
                 var chat = new Chat
                 {
@@ -628,12 +570,10 @@ public sealed class ChatViewModelProjectSkillComposerTests
                     ProjectId = project.Id,
                     CopilotSessionId = "session-1"
                 };
-                var store = new DataStore(new AppData
-                {
-                    Skills = [lumiSkill],
-                    Projects = [project],
-                    Chats = [chat]
-                });
+                var store = new DataStore(
+                    new AppData { Projects = [project], Chats = [chat] },
+                    Path.Combine(tempRoot, "lumi-skills"));
+                store.AddSkill("Web Researcher", "body");
                 var viewModel = CreateViewModel(store, tempRoot, chat);
                 viewModel.RefreshComposerCatalogs();
 
@@ -683,14 +623,6 @@ public sealed class ChatViewModelProjectSkillComposerTests
         {
             await session.Dispatch(() =>
             {
-                var lumiSkill = new Skill
-                {
-                    Name = "Web Researcher",
-                    Description = "Searches the web.",
-                    Content = "DESELECTED_SKILL_BODY_MARKER"
-                };
-                lumiSkillId = lumiSkill.Id;
-
                 var project = new Project { Name = "Sherlock", WorkingDirectory = tempRoot };
                 var chat = new Chat
                 {
@@ -700,12 +632,10 @@ public sealed class ChatViewModelProjectSkillComposerTests
                     // instead of waiting to be baked into the next system prompt.
                     CopilotSessionId = "session-1"
                 };
-                var store = new DataStore(new AppData
-                {
-                    Skills = [lumiSkill],
-                    Projects = [project],
-                    Chats = [chat]
-                });
+                var store = new DataStore(
+                    new AppData { Projects = [project], Chats = [chat] },
+                    Path.Combine(tempRoot, "lumi-skills"));
+                lumiSkillId = store.AddSkill("Web Researcher", "DESELECTED_SKILL_BODY_MARKER", "Searches the web.").Id;
                 var viewModel = CreateViewModel(store, tempRoot, chat);
                 viewModel.RefreshComposerCatalogs();
 

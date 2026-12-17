@@ -1288,7 +1288,9 @@ public sealed class LumiRemoteServer : IAsyncDisposable
             return;
         }
 
-        var item = await Dispatcher.UIThread.InvokeAsync(() => BuildLibraryItem(resource, id));
+        var item = resource == RemoteProtocol.Resources.Skills
+            ? BuildSkillItem(id)
+            : await Dispatcher.UIThread.InvokeAsync(() => BuildLibraryItem(resource, id));
         if (item is null)
         {
             await WriteErrorAsync(context, 404, Loc.Remote_LibraryItemNotFound, cancellationToken).ConfigureAwait(false);
@@ -1306,6 +1308,20 @@ public sealed class LumiRemoteServer : IAsyncDisposable
         await context.WriteJsonAsync(json, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>A library skill, read from its folder. Safe off the UI thread.</summary>
+    private RemoteLibraryItem? BuildSkillItem(Guid id)
+        => _dataStore.SkillLibrary.FindById(id) is { } skill
+            ? new RemoteLibraryItem
+            {
+                Resource = RemoteProtocol.Resources.Skills,
+                Identifier = skill.Id.ToString(),
+                Name = skill.DisplayName,
+                Description = skill.Description,
+                Body = SkillLibrary.ReadInstructions(skill),
+                Glyph = skill.IconGlyph
+            }
+            : null;
+
     private RemoteLibraryItem? BuildLibraryItem(string resource, Guid id) => resource switch
     {
         RemoteProtocol.Resources.Projects => _dataStore.Data.Projects
@@ -1317,18 +1333,6 @@ public sealed class LumiRemoteServer : IAsyncDisposable
                 Name = item.Name,
                 Body = item.Instructions,
                 WorkingDirectory = item.WorkingDirectory
-            })
-            .FirstOrDefault(),
-        RemoteProtocol.Resources.Skills => _dataStore.Data.Skills
-            .Where(item => item.Id == id)
-            .Select(item => new RemoteLibraryItem
-            {
-                Resource = resource,
-                Identifier = item.Id.ToString(),
-                Name = item.Name,
-                Description = item.Description,
-                Body = item.Content,
-                Glyph = item.IconGlyph
             })
             .FirstOrDefault(),
         RemoteProtocol.Resources.Lumis => _dataStore.Data.Agents

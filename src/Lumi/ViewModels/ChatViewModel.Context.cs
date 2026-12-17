@@ -246,7 +246,7 @@ public partial class ChatViewModel
     {
         if (ActiveSkillIds.Contains(skill.Id)) return;
         ActiveSkillIds.Add(skill.Id);
-        ActiveSkillChips.Add(new StrataTheme.Controls.StrataComposerChip(skill.Name, skill.IconGlyph));
+        ActiveSkillChips.Add(new StrataTheme.Controls.StrataComposerChip(skill.DisplayName, skill.IconGlyph));
         // If added to an existing chat with a session, inject via next message instead of system prompt
         if (!IsEditingMessage && CurrentChat?.CopilotSessionId is not null)
             _pendingSkillInjections.Add(skill.Id);
@@ -255,6 +255,36 @@ public partial class ChatViewModel
 
     /// <summary>File-based Copilot skill names currently selected for this chat.</summary>
     private readonly List<string> _activeExternalSkillNames = new();
+
+    /// <summary>
+    /// The library skill a chip, message reference or composer entry names. Chips and messages carry
+    /// the display name, the runtime the folder name, so both resolve. Only skills that load are
+    /// returned unless <paramref name="includeUnusable"/> is set.
+    /// </summary>
+    private Skill? ResolveLibrarySkill(string? nameOrDisplayName, bool includeUnusable = false)
+        => FindLibrarySkill(_dataStore.SkillLibrary.List(), nameOrDisplayName, includeUnusable);
+
+    private static Skill? FindLibrarySkill(
+        IReadOnlyList<Skill> librarySkills, string? nameOrDisplayName, bool includeUnusable = false)
+    {
+        if (string.IsNullOrWhiteSpace(nameOrDisplayName))
+            return null;
+
+        var text = nameOrDisplayName.Trim();
+        bool usable(Skill skill) => includeUnusable || skill.State == SkillState.Ok;
+        return librarySkills.FirstOrDefault(skill =>
+                   usable(skill) && string.Equals(skill.Name, text, StringComparison.OrdinalIgnoreCase))
+               ?? librarySkills.FirstOrDefault(skill =>
+                   usable(skill) && string.Equals(skill.DisplayName, text, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// True when the agent may call the runtime's <c>skill</c> tool, so the library can be offered
+    /// to it as a session skill directory and its skills listed by name to sub-agents.
+    /// </summary>
+    internal static bool IsLibrarySkillToolAllowed(LumiAgent? agent)
+        => agent is not { HasToolRestrictions: true }
+           || ToolDisplayHelper.ToRuntimeToolNames(agent.ToolNames).Contains("skill");
 
     /// <summary>
     /// True once the user has curated the draft composer's MCP selection. A draft has no chat to
@@ -276,7 +306,7 @@ public partial class ChatViewModel
     /// <summary>Registers a skill selection without adding a chip (composer already added it).</summary>
     public void RegisterSkillIdByName(string name)
     {
-        var skill = _dataStore.Data.Skills.FirstOrDefault(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        var skill = ResolveLibrarySkill(name);
         if (skill is not null)
         {
             if (ActiveSkillIds.Contains(skill.Id)) return;
@@ -315,7 +345,8 @@ public partial class ChatViewModel
 
     public void RemoveSkillByName(string name)
     {
-        var skill = _dataStore.Data.Skills.FirstOrDefault(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        // A chip of a skill that doesn't load right now must still come off.
+        var skill = ResolveLibrarySkill(name, includeUnusable: true);
         var changed = false;
 
         if (skill is not null)
@@ -327,7 +358,8 @@ public partial class ChatViewModel
             return;
 
         var chip = ActiveSkillChips.OfType<StrataTheme.Controls.StrataComposerChip>()
-            .FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            .FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase)
+                                 || (skill is not null && c.Name.Equals(skill.DisplayName, StringComparison.OrdinalIgnoreCase)));
         if (chip is not null)
             ActiveSkillChips.Remove(chip);
 
@@ -510,11 +542,8 @@ public partial class ChatViewModel
         }
     }
 
-    /// <summary>Finds a skill by name for display purposes (e.g. fetching icon glyph).</summary>
-    public Skill? FindSkillByName(string name)
-    {
-        return _dataStore.Data.Skills.FirstOrDefault(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-    }
+    /// <summary>Finds a library skill by its name or display name (e.g. for its icon glyph).</summary>
+    public Skill? FindSkillByName(string name) => ResolveLibrarySkill(name);
 
     public SkillReference? FindSkillReferenceByName(string name)
         => FindSkillReferenceByName(name, GetCapabilities());
@@ -526,24 +555,25 @@ public partial class ChatViewModel
 
     private SkillReference? FindSkillReferenceByName(string name, CapabilitySnapshot capabilities)
     {
-        var catalogSkill = capabilities.FindSkill(name);
-        var skill = FindSkillByName(name);
-        if (skill is null && catalogSkill is not null)
-            return CreateExternalSkillReference(catalogSkill);
+        if (ResolveLibrarySkill(name) is { } skill)
+            return CreateLibrarySkillReference(skill);
 
-        skill ??= LumiSkillProvider.FindSkill(_dataStore.Data.Skills, name, capabilities);
-        if (skill is not null)
-        {
-            return new SkillReference
-            {
-                Name = skill.Name,
-                Glyph = skill.IconGlyph,
-                Description = skill.Description
-            };
-        }
-
-        return null;
+        return capabilities.FindSkill(name) is { } catalogSkill
+            ? CreateExternalSkillReference(catalogSkill)
+            : null;
     }
+
+    /// <summary>
+    /// A message/chip reference to a library skill. It carries the display name, which is what the
+    /// transcript and composer show; <see cref="ResolveLibrarySkill"/> maps it back.
+    /// </summary>
+    private static SkillReference CreateLibrarySkillReference(Skill skill)
+        => new()
+        {
+            Name = skill.DisplayName,
+            Glyph = skill.IconGlyph,
+            Description = skill.Description
+        };
 
     public void AddAttachment(string filePath)
     {

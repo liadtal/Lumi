@@ -191,7 +191,7 @@ public partial class ImportSheetViewModel : ObservableObject
         await LoadStorageItemAsync(item);
     }
 
-    /// <summary>Accepts a dropped or picked file, or a skill folder (its SKILL.md is read).</summary>
+    /// <summary>Accepts a dropped or picked file, or a skill folder (its SKILL.md and files are read).</summary>
     public async Task LoadStorageItemAsync(IStorageItem item)
     {
         if (item is IStorageFile file)
@@ -201,14 +201,38 @@ public partial class ImportSheetViewModel : ObservableObject
         }
 
         if (item.TryGetLocalPath() is { } folder && Directory.Exists(folder))
-        {
-            var skillFile = Path.Combine(folder, CapabilityPackWriter.SkillFileName);
-            if (File.Exists(skillFile))
-                LoadFile(skillFile);
-            else
-                ShowError(Loc.Import_ErrorNotRecognized);
-        }
+            LoadFolder(folder);
     }
+
+    /// <summary>
+    /// A skill folder, or an unpacked pack with its skill folders. Every file is read within the
+    /// library's import limits; links and hidden entries are skipped or refused, nothing is run.
+    /// </summary>
+    public void LoadFolder(string folder)
+    {
+        var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(folder));
+        LoadArchive(CapabilityPackReader.ReadFolder(folder), name + "/");
+    }
+
+    /// <summary>A <c>.zip</c> of a skill folder or of a pack.</summary>
+    public void LoadZip(Stream stream, string sourceLabel)
+        => LoadArchive(CapabilityPackReader.ReadZip(stream), sourceLabel);
+
+    private void LoadArchive(PackReadResult result, string sourceLabel)
+    {
+        if (!result.Success)
+        {
+            ShowError(DescribeError(result));
+            return;
+        }
+
+        var files = result.Pack!.Skills.Sum(static skill => skill.Files.Count);
+        Review(result.Pack, files > 0
+            ? sourceLabel + " · " + string.Format(CultureInfo.CurrentCulture, Loc.Import_FactFiles, files)
+            : sourceLabel);
+    }
+
+    private static bool IsZip(string name) => name.EndsWith(SkillArchive.ZipExtension, StringComparison.OrdinalIgnoreCase);
 
     private void Reset()
     {
@@ -280,6 +304,31 @@ public partial class ImportSheetViewModel : ObservableObject
                 return;
             }
 
+            if (IsZip(info.Name))
+            {
+                if (info.Length > SkillArchive.MaxTotalBytes)
+                {
+                    ShowError(SkillArchive.TooLarge());
+                    return;
+                }
+
+                using var zip = File.OpenRead(path);
+                LoadZip(zip, info.Name);
+                return;
+            }
+
+            var isSkillFile = string.Equals(info.Name, CapabilityPackWriter.SkillFileName, StringComparison.OrdinalIgnoreCase);
+
+            // A SKILL.md that sits in a folder with other files is that skill folder; take all of it.
+            // When the folder can't be taken whole (too big, links), fall back to just the instructions.
+            if (isSkillFile && info.Directory is { } skillFolder
+                && SkillLibrary.ListFiles(skillFolder.FullName).Count > 0
+                && CapabilityPackReader.ReadFolder(skillFolder.FullName) is { Success: true } folderResult)
+            {
+                LoadArchive(folderResult, skillFolder.Name + "/");
+                return;
+            }
+
             // No character takes more than four bytes in UTF-8, so a file this large is over the text limit.
             if (info.Length > CapabilityPackReader.MaxTextLength * 4L)
             {
@@ -287,8 +336,7 @@ public partial class ImportSheetViewModel : ObservableObject
                 return;
             }
 
-            var label = string.Equals(info.Name, CapabilityPackWriter.SkillFileName, StringComparison.OrdinalIgnoreCase)
-                        && info.Directory is { } directory
+            var label = isSkillFile && info.Directory is { } directory
                 ? directory.Name + "/" + info.Name
                 : info.Name;
             LoadText(File.ReadAllText(path), label, info.FullName);
@@ -310,6 +358,28 @@ public partial class ImportSheetViewModel : ObservableObject
         try
         {
             await using var stream = await file.OpenReadAsync();
+            if (IsZip(file.Name))
+            {
+                // Zip needs a seekable stream; read at most the archive limit into memory.
+                using var buffered = new MemoryStream();
+                var chunk = new byte[81920];
+                int count;
+                while ((count = await stream.ReadAsync(chunk)) > 0)
+                {
+                    if (buffered.Length + count > SkillArchive.MaxTotalBytes)
+                    {
+                        ShowError(SkillArchive.TooLarge());
+                        return;
+                    }
+
+                    buffered.Write(chunk, 0, count);
+                }
+
+                buffered.Position = 0;
+                LoadZip(buffered, file.Name);
+                return;
+            }
+
             using var reader = new StreamReader(stream);
             var buffer = new char[CapabilityPackReader.MaxTextLength + 1];
             var read = await reader.ReadBlockAsync(buffer, 0, buffer.Length);
@@ -391,6 +461,9 @@ public partial class ImportSheetViewModel : ObservableObject
         Risk = plan.Risk;
         (RiskGlyph, RiskTitle, RiskText) = plan.Risk switch
         {
+            ImportRisk.RunsOnThisComputer when !plan.McpServers.Any(static server =>
+                    server.Status != ImportItemStatus.Reused && !server.Source.IsRemote)
+                => ("⚠", Loc.Import_RiskScriptsTitle, Loc.Import_RiskScriptsText),
             ImportRisk.RunsOnThisComputer => ("⚠", Loc.Import_RiskLocalTitle, Loc.Import_RiskLocalText),
             ImportRisk.ConnectsToInternet => ("🌐", Loc.Import_RiskNetworkTitle, Loc.Import_RiskNetworkText),
             // Nothing new runs — but a Lumi can still use servers that are already set up here.
@@ -444,7 +517,25 @@ public partial class ImportSheetViewModel : ObservableObject
             facts.Add(new ReceiptNoteViewModel("✓", Loc.Import_FactReusedSkill, ReceiptTone.Safe));
         if (skill.Source.License is { } license)
             facts.Add(new ReceiptNoteViewModel("📄", string.Format(CultureInfo.CurrentCulture, Loc.Import_FactLicense, license)));
-        if (skill.Source.CompanionFiles.Count > 0)
+        if (skill.Files.Count > 0)
+        {
+            const int shown = 20;
+            var paths = skill.Files.Select(static file => file.Path).ToList();
+            facts.Add(new ReceiptNoteViewModel(
+                "📁",
+                string.Format(CultureInfo.CurrentCulture, Loc.Import_FactFiles, paths.Count),
+                ReceiptTone.Info,
+                code: string.Join("\n", paths.Take(shown)) + (paths.Count > shown ? "\n…" : "")));
+            if (skill.HasExecutableFiles && skill.Status != ImportItemStatus.Reused)
+            {
+                facts.Add(new ReceiptNoteViewModel(
+                    "▶",
+                    Loc.Import_FactScripts,
+                    ReceiptTone.Caution,
+                    code: string.Join("\n", paths.Where(SkillArchive.IsExecutable).Take(shown))));
+            }
+        }
+        else if (skill.Source.CompanionFiles.Count > 0)
         {
             var names = skill.Source.CompanionFiles;
             facts.Add(new ReceiptNoteViewModel(
@@ -564,6 +655,7 @@ public partial class ImportSheetViewModel : ObservableObject
         PackReadError.EmptyPack => Loc.Import_ErrorEmptyPack,
         PackReadError.DamagedCode => Loc.Import_ErrorDamagedCode,
         PackReadError.InvalidPrompt => string.Format(CultureInfo.CurrentCulture, Loc.Prompt_InvalidPack, result.Detail ?? ""),
+        PackReadError.ArchiveRejected => result.Detail ?? Loc.Import_ErrorNotRecognized,
         _ => Loc.Import_ErrorNotRecognized
     };
 
@@ -583,10 +675,18 @@ public partial class ImportSheetViewModel : ObservableObject
         if (plan.NewItemCount == 0)
             return;
 
-        var outcome = CapabilityImporter.Apply(plan, _dataStore);
+        ImportOutcome outcome;
+        try
+        {
+            outcome = CapabilityImporter.Apply(plan, _dataStore);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ErrorMessage = string.Format(CultureInfo.CurrentCulture, Loc.Import_ErrorWrite, ex.Message);
+            return;
+        }
+
         _ = _dataStore.SaveAsync();
-        if (outcome.AddedSkills.Count > 0)
-            _dataStore.SyncSkillFiles();
 
         Imported?.Invoke(outcome);
         Finish(outcome, plan);

@@ -1140,8 +1140,13 @@ public sealed class ChatOrchestrationService : IDisposable
     private ChatTag? ResolveTag(string? identifier)
         => ResolveByIdOrName(_dataStore.Data.ChatTags, identifier, tag => tag.Id, tag => tag.Name);
 
+    /// <summary>A library skill by id, invocation name or display name.</summary>
     private Skill? ResolveSkill(string? identifier)
-        => ResolveByIdOrName(_dataStore.Data.Skills, identifier, s => s.Id, s => s.Name);
+    {
+        var librarySkills = _dataStore.SkillLibrary.List().Where(static skill => skill.State == SkillState.Ok).ToList();
+        return ResolveByIdOrName(librarySkills, identifier, s => s.Id, s => s.Name)
+               ?? ResolveByIdOrName(librarySkills, identifier, s => s.Id, s => s.DisplayName);
+    }
 
     private static T? ResolveByIdOrName<T>(
         IEnumerable<T> items,

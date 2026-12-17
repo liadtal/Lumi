@@ -3540,7 +3540,7 @@ public partial class MainWindow : DpiAwareWindow
             case (ProjectsViewModel vm, Project project) when !ReferenceEquals(vm.SelectedProject, project):
                 vm.SelectedProject = project;
                 break;
-            case (SkillsViewModel vm, Skill skill) when !ReferenceEquals(vm.SelectedSkill, skill):
+            case (SkillsViewModel vm, Skill skill) when vm.SelectedSkill?.Id != skill.Id:
                 vm.SelectedSkill = skill;
                 break;
             case (AgentsViewModel vm, LumiAgent agent) when !ReferenceEquals(vm.SelectedAgent, agent):
@@ -3580,7 +3580,7 @@ public partial class MainWindow : DpiAwareWindow
                     break;
 
                 case Skill skill:
-                    vm.SkillsVM.SelectedSkill = skill;
+                    vm.SkillsVM.OpenById(skill.Id);
                     break;
 
                 case LumiAgent agent:

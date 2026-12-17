@@ -184,8 +184,9 @@ internal static class AppDataSnapshotFactory
                      CreatedAt = p.CreatedAt
                  })
                  .ToList(),
-            Skills = source.Skills
-                .Select(static s => new Skill
+            // Skills live in library folders now; data.json keeps the old list untouched for a downgrade.
+            LegacySkills = source.LegacySkills
+                .Select(static s => new LegacySkill
                 {
                     Id = s.Id,
                     Name = s.Name,

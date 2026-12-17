@@ -3413,18 +3413,18 @@ public sealed class RemoteCommandRouterSurfaceTests
             Loc.Load("en");
             const string modelId = "remote-first-turn-model";
             var project = new Project { Name = "Remote project" };
-            var skill = new Skill { Name = "Remote skill", Content = "Use the skill." };
             var agent = new LumiAgent { Name = "Remote agent", SystemPrompt = "Be focused." };
             var mcp = new McpServer { Name = "remote-mcp", IsEnabled = true };
             var data = new AppData
             {
                 Settings = TestSettings(),
                 Projects = [project],
-                Skills = [skill],
                 Agents = [agent],
                 McpServers = [mcp]
             };
-            var dataStore = new DataStore(data);
+            using var skills = new TempSkillLibrary();
+            var dataStore = skills.CreateStore(data);
+            var skill = dataStore.AddSkill("Remote skill", "Use the skill.");
             using var main = new MainViewModel(
                 dataStore,
                 TestCopilot.Shared,
@@ -3473,7 +3473,7 @@ public sealed class RemoteCommandRouterSurfaceTests
                     .With("contextWindowTier", "Long")
                     .With("agent", agent.Name)
                     .With("project", project.Name)
-                    .WithList("addSkills", [skill.Name])
+                    .WithList("addSkills", [skill.DisplayName])
                     .WithList("addMcps", [mcp.Name]),
                 CancellationToken.None);
 

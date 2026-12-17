@@ -1248,7 +1248,8 @@ public partial class ChatViewModel
         => capabilities
             .UserInvocable(kind)
             .Select(capability => new StrataComposerChip(
-                capability.Name,
+                // Library skills are shown by display name; their name is a folder slug.
+                kind == CapabilityKind.Skill ? capability.Label : capability.Name,
                 string.IsNullOrWhiteSpace(capability.Glyph) ? DefaultGlyph(kind) : capability.Glyph!,
                 SecondaryText: BuildChipSearchText(capability.DisplayDescription ?? capability.Description, capability.Content),
                 Value: capability.LumiId?.ToString(),

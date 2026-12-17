@@ -1138,9 +1138,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         string resource,
         IReadOnlySet<Guid>? affectedProjectChatIds = null)
     {
-        if (result.SyncSkillFiles)
-            _dataStore.SyncSkillFiles();
-
         if (result.RenamedMcpOldName is { } oldName && result.RenamedMcpNewName is { } newName)
         {
             foreach (var chat in _dataStore.Data.Chats.Where(chat => chat.ActiveMcpServerNames.Contains(oldName)))
@@ -1272,6 +1269,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         SetupsVM.TryRequested -= StartSetupDraft;
         SetupsVM.ManageRequested -= ManageSetup;
         SetupsVM.Dispose();
+        SkillsVM.Dispose();
+        AgentsVM.Dispose();
         ShareVM.CloseCommand.Execute(null);
         _dataStore.ChatContentChanged -= OnDataStoreChatContentChanged;
         _dataStore.ChatsContentReset -= OnDataStoreChatsContentReset;
@@ -1646,11 +1645,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         switch (kind)
         {
-            case SharedCapabilityKind.Skill when _dataStore.Data.Skills.FirstOrDefault(skill => skill.Id == id) is { } skill:
+            case SharedCapabilityKind.Skill when _dataStore.SkillLibrary.FindById(id) is not null:
                 SelectedNavIndex = 3;
-                if (!SkillsVM.Skills.Contains(skill))
-                    SkillsVM.SearchQuery = "";
-                SkillsVM.SelectedSkill = skill;
+                SkillsVM.OpenById(id);
                 break;
 
             case SharedCapabilityKind.McpServer when _dataStore.Data.McpServers.FirstOrDefault(server => server.Id == id) is { } server:
