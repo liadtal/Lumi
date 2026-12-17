@@ -186,9 +186,9 @@ All of Lumi's bookkeeping folders (`.staging-*`, `.deleted`, `.legacy`, `.backup
 skips dot folders, and `.migration.json` has no `SKILL.md`.
 
 **Unique names.** `Create` slugifies the display name (lowercase letters, digits and hyphens, at most 64 characters). If the name is
-already used by a library skill or by a reserved name the caller passes (for example the external skills it knows about), it appends `-2`,
-`-3` and so on. External skills aren't known at startup, so migration and seeding check library names only; the Skills page flags any
-collision that results.
+already used by a library skill or by a reserved name the caller passes, it appends `-2`, `-3` and so on. Today only Make a copy passes
+the external skill names it knows about; creating, importing, `manage_skills`, migration and seeding check library names only, so a library
+skill can share a name with an external one. Nothing flags that yet (decision 9).
 
 ### 5.5 Session wiring
 
@@ -206,8 +206,10 @@ collision that results.
 - **Reload after edits.** `SkillLibrary.Changed` makes every open chat call `Rpc.Skills.ReloadAsync()` on its live session and rebuild
   preloaded text on the next send. Hand edits made outside Lumi are picked up by the next session or the next Skills-page refresh; a
   `FileSystemWatcher` is a follow-up (§10).
-- **Collisions.** If a library skill and an external skill share a name, the runtime decides which one wins; the SDK docs don't say for two
-  file-based skills (§8). New skills avoid collisions (§5.4), and the Skills page flags existing ones.
+- **Collisions.** `LumiSkillProvider` renamed a Lumi skill that shared a name with an external one, so the runtime never saw two. The
+  library is now a plain skill directory, so a library skill and an external skill of the same name both reach the runtime, which decides
+  which one wins; the SDK docs don't say for two file-based skills (§8). Lumi's own catalog still prefers the library skill. Whether to
+  prevent or flag this is decision 9.
 
 ### 5.6 Preloaded skills: `SystemPromptBuilder`
 
@@ -322,7 +324,7 @@ bring it back.
 | Import | `ViewModels\ImportSheetViewModel.cs`, `Services\Sharing\SkillArchive.cs` (new), `CapabilityPackReader.cs`, `CapabilityImporter.cs` | A folder, a `.zip` or a `lumi2.` code is validated (limits in §5.4 and §6.2; no symlinks, junctions or escaping paths; `.git`, `__MACOSX` and hidden entries skipped), previewed, then created through `SkillLibrary.Create`. Executable or script files raise the existing `ImportRisk.RunsOnThisComputer`, and the preview lists the files. The "Only the instructions are imported" warning is removed. A single `.md`, a `lumi1.` code or a text pack creates a folder holding only `SKILL.md`. |
 | Import UI | `Views\ImportSheetView.axaml(.cs)`, `Resources\Strings\*.json` (11 languages) | "Drop a file or skill folder here", and add "skill folder or .zip" to the accepted formats. Add **Choose folder…**. Replace the companion-files warning with an "Includes N files" fact. |
 | `manage_skills` | `Services\LumiFeatureManager.cs` | Create, update and delete go through `SkillLibrary`. Results include the skill's folder, so the agent can add scripts with its file tools. The `import` action becomes a no-op that reports "skills are read from disk", kept for compatibility. |
-| Skills page | `SkillsViewModel`, `SkillsView` | Lists `SkillLibrary.List()`. Flags `Invalid` skills (with the parse error), folders whose `lumi-id` duplicates another's (§5.3), and name collisions with external skills. |
+| Skills page | `SkillsViewModel`, `SkillsView` | Lists `SkillLibrary.List()`. Flags `Invalid` skills (with the parse error) and folders whose `lumi-id` duplicates another's (§5.3). |
 | Lumi editor | Lumi editor view model and view | Unchanged: the skill picker lists library skills, and selections are stored by id in `SkillIds`. |
 | Docs | `docs\user-guide.md` (~L697–713) | Skill folders, folder import, editing `SKILL.md` directly, and ids surviving renames and hand-made copies. |
 
@@ -350,7 +352,7 @@ bring it back.
 | **Downgrade.** Skills created, and edits made, in the new version aren't seen by an older version; edits made in an older version to skills that were already migrated aren't picked up on return. | `data.json`'s `skills` list is left intact and links still hold the same GUIDs, so the older version works as before. These edits are the only loss; document it. |
 | **Duplicate `lumi-id`** from a skill folder copied by hand. | The first folder by name keeps the id; the copy uses its name-derived id and shows a warning on the Skills page. Saving the copy writes that id, which ends the clash. Nothing is rewritten automatically. |
 | **A hand-made folder's id depends on its folder name.** Renaming such a folder on disk before Lumi has saved it changes its id, so its links show as missing. | Lumi writes the id into `SKILL.md` on the first save (edit, rename, icon change); after that, its id no longer depends on the folder name. Skills Lumi created or migrated carry their id from the start. |
-| **Name collisions** between a library skill and an external one; the runtime's precedence isn't documented. | New names avoid collisions (§5.4). The Skills page flags existing ones. Verify precedence (§8). |
+| **Name collisions** between a library skill and an external one; the runtime's precedence isn't documented. | Only Make a copy avoids them today (§5.4). Open: decision 9. Verify precedence (§8). |
 | **Catalog text changes slightly.** The provider described a skill as "Display Name: description"; the runtime shows the frontmatter `description` only. | The model still sees the same name and description. Low risk; check during evaluation. |
 | A hand edit breaks the frontmatter. | The runtime skips that skill. The Skills page shows it as `Invalid` with the parse error. |
 | Hand edits during a session aren't seen until a reload. | Edits made in Lumi trigger `ReloadAsync`. A `FileSystemWatcher` for hand edits is a follow-up (§10). |
@@ -417,6 +419,7 @@ Add tests to the existing test project, focused on new behavior.
 | 6 | Built-ins: seeded into the user's library (editable), or shipped read-only with the app? | Seed them into the library as ordinary folders marked `lumi-builtin: "true"`, so users can edit them and the built-in migrations still apply. | **Decided** |
 | 7 | Lumi packs and codes for skills with files: text-only, or carry the files? | Carry the whole folder: `.zip` for files and packs, a folder copy for Save to folder and Send to, and a new `lumi2.` code (§6.2). Skills without files keep today's formats. | **Decided** |
 | 8 | Move old `.files\<id>\` bundles into the skill folder and drop the footer? | Not in the migration. They keep working. Possibly a later, user-initiated cleanup. | **Decided** |
+| 9 | Library and external skills with the same name: prevent, flag, or leave to the runtime? | Pass the known external names as reserved names on every create path, and flag existing collisions on the Skills page. Optionally pin the runtime's precedence with an integration test. | **Open** |
 
 ## 10. Follow-ups (out of scope)
 
